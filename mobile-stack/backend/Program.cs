@@ -3,8 +3,6 @@ using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.IdentityModel.Protocols;
-using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
 using MizanHealth.Api.Data;
 using MizanHealth.Api.Services;
@@ -20,23 +18,12 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 var jwtKey = builder.Configuration["Jwt:Key"]
     ?? throw new InvalidOperationException("Configure Jwt:Key via environment variables or user-secrets.");
 
-var googleWebClientId = builder.Configuration["Google:WebClientId"]
-    ?? throw new InvalidOperationException("Configure Google:WebClientId in appsettings.json or environment variables.");
-
-// Shared OpenID Connect ConfigurationManager to fetch & cache Google JWKS keys
-var googleConfigManager = new ConfigurationManager<OpenIdConnectConfiguration>(
-    "https://accounts.google.com/.well-known/openid-configuration",
-    new OpenIdConnectConfigurationRetriever(),
-    new HttpDocumentRetriever { RequireHttps = true }
-);
-builder.Services.AddSingleton<IConfigurationManager<OpenIdConnectConfiguration>>(googleConfigManager);
-
 builder.Services.AddAuthentication(options =>
     {
         options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
         options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
     })
-    .AddJwtBearer(JwtBearerDefaults.AuthenticationScheme, options =>
+    .AddJwtBearer(options =>
     {
         options.TokenValidationParameters = new TokenValidationParameters
         {
@@ -48,32 +35,18 @@ builder.Services.AddAuthentication(options =>
             ValidAudience = builder.Configuration["Jwt:Audience"] ?? "MizanMobile",
             IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey))
         };
-    })
-    .AddJwtBearer("Google", options =>
-    {
-        options.ConfigurationManager = googleConfigManager;
-        options.TokenValidationParameters = new TokenValidationParameters
-        {
-            ValidateIssuer = true,
-            ValidIssuers = new[] { "https://accounts.google.com", "accounts.google.com" },
-            ValidateAudience = true,
-            ValidAudience = googleWebClientId,
-            ValidateLifetime = true,
-            ValidateIssuerSigningKey = true,
-            ClockSkew = TimeSpan.FromMinutes(2)
-        };
     });
 
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    options.AddPolicy("google-login", context =>
+    options.AddPolicy("build-apk", context =>
         RateLimitPartition.GetFixedWindowLimiter(
-            partitionKey: context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            partitionKey: context.User.Identity?.Name ?? context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
             factory: _ => new FixedWindowRateLimiterOptions
             {
-                PermitLimit = 10,
-                Window = TimeSpan.FromMinutes(1),
+                PermitLimit = 2,
+                Window = TimeSpan.FromMinutes(5),
                 QueueLimit = 0
             }));
 });

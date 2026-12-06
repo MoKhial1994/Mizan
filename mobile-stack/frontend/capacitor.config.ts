@@ -5,11 +5,6 @@ const config: CapacitorConfig = {
   appName: 'Mizan Health',
   webDir: 'www',
   plugins: {
-    GoogleAuth: {
-      scopes: ['profile', 'email'],
-      serverClientId: '1037777324733-e6ftl46titjh4bl7ctrckqk6n4ill37m.apps.googleusercontent.com',
-      forceCodeForRefreshToken: false,
-    },
     CapacitorSQLite: {
       iosDatabaseLocation: 'Library/CapacitorDatabase',
       iosIsEncryption: false,

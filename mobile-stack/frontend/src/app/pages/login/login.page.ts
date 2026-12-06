@@ -44,17 +44,4 @@ export class LoginPage {
       this.loading = false;
     }
   }
-
-  async onGoogleSignIn(): Promise<void> {
-    this.errorMessage = null;
-    this.loading = true;
-    try {
-      await this.authService.signInWithGoogle();
-      await this.router.navigateByUrl('/tabs/today', { replaceUrl: true });
-    } catch (err: unknown) {
-      this.errorMessage = err instanceof Error ? err.message : 'Google Sign-In failed.';
-    } finally {
-      this.loading = false;
-    }
-  }
 }

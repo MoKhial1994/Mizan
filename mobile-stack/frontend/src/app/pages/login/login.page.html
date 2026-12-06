@@ -62,20 +62,5 @@
         {{ loading ? 'Please wait...' : (mode === 'login' ? 'Sign In with Email' : 'Create Account') }}
       </ion-button>
     </form>
-
-    <div class="divider ion-text-center ion-margin-vertical">
-      <ion-text color="medium">or</ion-text>
-    </div>
-
-    <ion-button
-      expand="block"
-      fill="outline"
-      color="dark"
-      [disabled]="loading"
-      (click)="onGoogleSignIn()"
-    >
-      <ion-icon slot="start" name="logo-google"></ion-icon>
-      Sign in with Google
-    </ion-button>
   </div>
 </ion-content>

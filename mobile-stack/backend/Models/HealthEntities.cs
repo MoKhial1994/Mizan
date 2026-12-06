@@ -7,7 +7,6 @@ public class AppUser
     public int Id { get; set; }
     [Required, EmailAddress] public string Email { get; set; } = string.Empty;
     public string PasswordHash { get; set; } = string.Empty;
-    public string? GoogleId { get; set; }
     public string Name { get; set; } = string.Empty;
     public int Age { get; set; } = 32;
     public double HeightCm { get; set; } = 177;

@@ -25,7 +25,7 @@ On a physical Android phone, `localhost` refers to **the phone itself**, not you
 ### B. Capacitor & Gradle Config Checklist
 Verify these before running Gradle:
 - `frontend/capacitor.config.ts`:
-  - `appId: 'com.mizanhealth.tracker'` (must match Google Cloud Console Android OAuth Client package name)
+  - `appId: 'com.mizanhealth.tracker'`
   - `webDir: 'www'` (matches Ionic Angular build output)
 - `android/app/build.gradle`:
   - `applicationId "com.mizanhealth.tracker"`
@@ -141,7 +141,7 @@ cd android
   ```bash
   adb install -r android/app/build/outputs/apk/release/app-release.apk
   ```
-- **Optional Google Play Store Bundle (`.aab`):**
+- **Optional Play Store Bundle (`.aab`):**
   ```bash
   cd android && ./gradlew bundleRelease
   # Output: android/app/build/outputs/bundle/release/app-release.aab
@@ -149,54 +149,23 @@ cd android
 
 ---
 
-## 3. Google Sign-In SHA-1 Fix (Both Debug & Release)
-
-> **Critical:** If you register only the Debug SHA-1, Google Sign-In will work on debug builds and fail with **`DEVELOPER_ERROR` (status code `10`)** on your release APK!
-
-### Extract Debug SHA-1
-- **macOS / Linux:**
-  ```bash
-  keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android
-  ```
-- **Windows PowerShell:**
-  ```powershell
-  keytool -list -v -keystore "$env:USERPROFILE\.android\debug.keystore" -alias androiddebugkey -storepass android -keypass android
-  ```
-
-### Extract Release SHA-1
-```bash
-keytool -list -v -keystore my-release-key.jks -alias my-key-alias
-```
-
-### Register Both SHA-1s
-1. Open **Google Cloud Console -> APIs & Services -> Credentials**.
-2. Create/update Android OAuth 2.0 Client IDs for package `com.mizanhealth.tracker`:
-   - One entry with **Debug SHA-1**
-   - One entry with **Release SHA-1** (and Play App Signing SHA-1 if distributing via Play Store)
-3. Ensure `capacitor.config.ts` -> `plugins.GoogleAuth.serverClientId` uses the **Web Application** Client ID (never the Android Client ID).
-4. If using Firebase (`google-services.json`), also add both SHA-1s in **Firebase Console -> Project Settings -> Your Apps** and re-download `android/app/google-services.json`.
-
----
-
-## 4. Post-Install Verification Checklist
+## 3. Post-Install Verification Checklist
 
 - [ ] App launches cleanly (no white screen; `www` assets loaded).
-- [ ] **Google Sign-In**: Tap **Sign in with Google**, select account, verify no `Error 10`, and confirm dashboard loads with your profile.
+- [ ] **Email/Password Auth**: Register or sign in with email + password, confirm JWT is stored in Capacitor Preferences and dashboard loads.
 - [ ] **Permissions & Battery**: Grant Physical Activity (`ACTIVITY_RECOGNITION`), Location ("Allow all the time"), Notifications, and Battery Optimization unrestricted access.
 - [ ] **Foreground Service**: Persistent `"Tracking your activity..."` notification appears and survives swiping the app out of Recents.
 - [ ] **Step Counter & Sync**: Walk 4+ minutes outdoors/indoors, confirm steps increment live, toggle airplane mode off, and confirm `/api/activities/sync` records the session in `.NET`.
 
 ---
 
-## 5. Troubleshooting Table
+## 4. Troubleshooting Table
 
 | Error / Symptom | Cause | Fix |
 |---|---|---|
 | `SDK location not found` | Missing `ANDROID_HOME` or `local.properties` | Create `android/local.properties` with `sdk.dir=/Users/YOU/Library/Android/sdk` (macOS) or `sdk.dir=C:\\Users\\YOU\\AppData\\Local\\Android\\Sdk` (Windows, double backslashes). |
-| `Execution failed for task :app:processDebugGoogleServices` | `google-services.json` missing or `package_name` mismatch | Place valid `google-services.json` matching `com.mizanhealth.tracker` into `android/app/`, or remove unused Firebase plugin if not using FCM. |
 | `INSTALL_FAILED_UPDATE_INCOMPATIBLE` | Debug and release APKs signed with different keys | Uninstall previous build first: `adb uninstall com.mizanhealth.tracker`, then re-run `adb install`. |
 | `App not installed` (manual APK install) | Unknown sources disabled, low storage, or lower `versionCode` | Enable **Install unknown apps** for the file manager, free up >200 MB, or increment `versionCode` in `android/app/build.gradle`. |
 | Build fails on Java/JDK version (`Unsupported class file major version`) | Gradle running with JDK 8/11/21+ instead of JDK 17 | Install **JDK 17** and set `JAVA_HOME` (or Android Studio -> Settings -> Build Tools -> Gradle -> Gradle JDK = 17). |
 | White screen on launch | `www` folder stale/empty or wrong `<base href>` | Run `ionic build --prod && npx cap sync android`, inspect WebView via desktop Chrome at `chrome://inspect/#devices`. |
-| Google Sign-In fails with `10` (`DEVELOPER_ERROR`) | Missing SHA-1 or wrong `serverClientId` | Add BOTH debug & release SHA-1s to Google Cloud Console for `com.mizanhealth.tracker` and use the **Web Client ID** in `serverClientId`. |
 | Network Error / API unreachable from phone | Frontend still pointing to `localhost` or firewall blocking port | Use HTTPS domain or LAN IP (`http://192.168.x.x:5000/api`), run .NET on `0.0.0.0:5000`, and allow port in PC firewall. |

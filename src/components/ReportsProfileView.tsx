@@ -3,10 +3,14 @@ import {
   Activity,
   Bell,
   Cloud,
+  Download,
   FileCode2,
   HeartPulse,
+  Loader2,
   LogOut,
+  Package,
   Scale,
+  Smartphone,
   TrendingDown,
 } from 'lucide-react';
 import {
@@ -25,6 +29,7 @@ interface ReportsProfileViewProps {
   weights: WeightLog[];
   reminders: Reminder[];
   isAuthenticated: boolean;
+  authToken: string | null;
   pendingSyncCount: number;
   isSyncing: boolean;
   onLogWeight: (date: string, weightKg: number, notes: string) => void;
@@ -53,6 +58,7 @@ export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
   weights,
   reminders,
   isAuthenticated,
+  authToken,
   pendingSyncCount,
   isSyncing,
   onLogWeight,
@@ -70,6 +76,12 @@ export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
   const [draftReminders, setDraftReminders] = useState<Reminder[]>(reminders);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [showBlueprint, setShowBlueprint] = useState(false);
+  const [apkBuilding, setApkBuilding] = useState(false);
+  const [apkStatus, setApkStatus] = useState<{ kind: 'info' | 'error' | 'kit' | 'permission'; text: string } | null>(null);
+  const [cachedApkUri, setCachedApkUri] = useState<string | null>(null);
+  const [showCustomBuildServer, setShowCustomBuildServer] = useState(false);
+  const [customBuildServerUrl, setCustomBuildServerUrl] = useState('');
+  const [customBuildKey, setCustomBuildKey] = useState('');
 
   // Sync draft when profile/reminders update externally
   React.useEffect(() => {
@@ -208,6 +220,200 @@ export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
       `Daily Summary (${selectedDate})`,
       `Consumed ${eaten} / ${profile.daily_calories} kcal · Protein ${pro}/${profile.daily_protein_g}g · Burned ${burned} kcal.`
     );
+  };
+
+  const triggerBlobDownload = (blob: Blob, filename: string) => {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const blobToBase64 = (blob: Blob): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Failed to read downloaded APK file.'));
+      reader.onloadend = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        const commaIdx = result.indexOf(',');
+        if (commaIdx === -1) {
+          reject(new Error('Invalid APK Base64 encoding.'));
+          return;
+        }
+        resolve(result.slice(commaIdx + 1));
+      };
+      reader.readAsDataURL(blob);
+    });
+
+  const openCapacitorApkUri = async (uri: string): Promise<boolean> => {
+    const cap = (window as unknown as {
+      Capacitor?: {
+        Plugins?: {
+          FileOpener?: {
+            open: (opts: { filePath: string; contentType: string; openWithDefault?: boolean }) => Promise<void>;
+          };
+        };
+      };
+    }).Capacitor;
+    const fileOpener = cap?.Plugins?.FileOpener;
+    if (!fileOpener) return false;
+
+    try {
+      await fileOpener.open({
+        filePath: uri,
+        contentType: 'application/vnd.android.package-archive',
+        openWithDefault: true,
+      });
+      setApkStatus({
+        kind: 'info',
+        text: 'Android package installer opened. Tap Install to finish.',
+      });
+      return true;
+    } catch (err) {
+      const msg = String((err as { message?: string })?.message ?? err ?? '').toLowerCase();
+      if (msg.includes('permission') || msg.includes('unknown') || msg.includes('install_packages') || msg.includes('security')) {
+        setApkStatus({
+          kind: 'permission',
+          text: 'On Android 8+, approve "Install unknown apps" for Mizan Health in Settings, then tap Retry Install.',
+        });
+        return true;
+      }
+      throw err;
+    }
+  };
+
+  const installApkViaCapacitorIfNative = async (blob: Blob): Promise<boolean> => {
+    const cap = (window as unknown as {
+      Capacitor?: {
+        isNativePlatform?: () => boolean;
+        getPlatform?: () => string;
+        Plugins?: {
+          Filesystem?: {
+            writeFile: (opts: {
+              path: string;
+              data: string;
+              directory: string;
+              recursive?: boolean;
+            }) => Promise<{ uri: string }>;
+          };
+          FileOpener?: {
+            open: (opts: { filePath: string; contentType: string; openWithDefault?: boolean }) => Promise<void>;
+          };
+        };
+      };
+    }).Capacitor;
+
+    if (!cap?.isNativePlatform?.() || cap.getPlatform?.() !== 'android') {
+      return false;
+    }
+    const filesystem = cap.Plugins?.Filesystem;
+    if (!filesystem || !cap.Plugins?.FileOpener) {
+      return false;
+    }
+
+    const base64Data = await blobToBase64(blob);
+    const { uri } = await filesystem.writeFile({
+      path: 'mizan-health-debug.apk',
+      data: base64Data,
+      directory: 'CACHE',
+      recursive: true,
+    });
+    setCachedApkUri(uri);
+    return openCapacitorApkUri(uri);
+  };
+
+  const handleDownloadApkKit = async () => {
+    setApkStatus(null);
+    try {
+      const resp = await fetch('/api/build/export-kit');
+      if (!resp.ok) {
+        throw new Error('Unable to package Android APK Build Kit.');
+      }
+      const blob = await resp.blob();
+      triggerBlobDownload(blob, 'mizan-health-android-kit.zip');
+      setApkStatus({
+        kind: 'info',
+        text: 'Downloaded mizan-health-android-kit.zip. Extract it and run build-apk.bat (Windows) or ./build-apk.sh (macOS/Linux) with Android Studio / JDK 17.',
+      });
+    } catch (err) {
+      setApkStatus({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Failed to download APK Build Kit.',
+      });
+    }
+  };
+
+  const handleCreateApk = async () => {
+    setApkStatus(null);
+    const trimmedCustom = customBuildServerUrl.trim();
+    let endpoint = '/api/build/generate-apk';
+
+    if (showCustomBuildServer && trimmedCustom) {
+      try {
+        const parsed = new URL(trimmedCustom);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          setApkStatus({ kind: 'error', text: 'Build server URL must use http:// or https://.' });
+          return;
+        }
+        endpoint = `${parsed.origin}/api/build/generate-apk`;
+      } catch {
+        setApkStatus({ kind: 'error', text: 'Enter a valid build server URL (e.g. http://localhost:5000).' });
+        return;
+      }
+    } else if (!authToken) {
+      onOpenAuthModal();
+      setApkStatus({
+        kind: 'info',
+        text: 'Sign in to run a server APK build, or download the Android Build Kit (.zip) below.',
+      });
+      return;
+    }
+
+    setApkBuilding(true);
+    try {
+      const headers: Record<string, string> = {};
+      if (authToken) {
+        headers.Authorization = `Bearer ${authToken}`;
+      }
+      if (customBuildKey.trim()) {
+        headers['X-Build-Api-Key'] = customBuildKey.trim();
+      }
+      const resp = await fetch(endpoint, { method: 'POST', headers });
+      const contentType = resp.headers.get('content-type') || '';
+
+      if (!resp.ok) {
+        const errData = contentType.includes('application/json')
+          ? ((await resp.json()) as { error?: string; code?: string })
+          : { error: `Build request failed (HTTP ${resp.status}).` };
+        setApkStatus({
+          kind: errData.code === 'ANDROID_TOOLCHAIN_MISSING' ? 'kit' : 'error',
+          text: errData.error || 'Unable to build APK.',
+        });
+        return;
+      }
+
+      const blob = await resp.blob();
+      const handledNatively = await installApkViaCapacitorIfNative(blob);
+      if (!handledNatively) {
+        triggerBlobDownload(blob, 'mizan-health-debug.apk');
+        setApkStatus({
+          kind: 'info',
+          text: 'APK downloaded (mizan-health-debug.apk). On Android via Capacitor, Filesystem writes to Directory.Cache and FileOpener launches the installer.',
+        });
+      }
+      onSendTestNotification('Android APK Ready', 'mizan-health-debug.apk downloaded.');
+    } catch (err) {
+      setApkStatus({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Unable to reach APK build server.',
+      });
+    } finally {
+      setApkBuilding(false);
+    }
   };
 
   // Weight SVG Chart coords
@@ -604,42 +810,175 @@ export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
             )}
           </section>
 
-          {/* Angular/Ionic + ASP.NET Core Deliverables Reference */}
-          <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3">
-            <div className="flex items-center justify-between">
+          {/* APK Builder & .NET / Capacitor Kit */}
+          <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <FileCode2 className="w-4 h-4 text-teal-700" />
-                <h3 className="text-base font-semibold text-slate-900">Android &amp; .NET Deliverables</h3>
+                <Smartphone className="w-4 h-4 text-teal-700" />
+                <h3 className="text-base font-semibold text-slate-900">APK Builder</h3>
               </div>
               <button
                 type="button"
                 onClick={() => setShowBlueprint(!showBlueprint)}
                 className="text-xs font-medium text-teal-700 hover:underline"
               >
-                {showBlueprint ? 'Hide Files' : 'Inspect Structure'}
+                {showBlueprint ? 'Hide Files' : 'Inspect Files'}
               </button>
             </div>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Full Angular (Ionic/Capacitor), ASP.NET Core Web API, EF Core SQLite migrations, JWT auth, and FCM notification blueprints are bundled in <code className="font-mono text-slate-800">/mobile-stack/</code>.
+              Trigger <code className="font-mono text-slate-800">POST /api/build/generate-apk</code> using your <code className="font-mono text-slate-800">BUILD_API_KEY</code> (if configured on the server) to compile and download the debug APK, or export the full Android build kit (<code className="font-mono text-slate-800">.zip</code>).
             </p>
+
+            <div className="space-y-2.5 bg-slate-50 border border-slate-200 rounded-xl p-3">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                  BUILD_API_KEY (<code className="font-mono">X-Build-Api-Key</code> header)
+                </label>
+                <input
+                  type="password"
+                  value={customBuildKey}
+                  onChange={(e) => setCustomBuildKey(e.target.value)}
+                  placeholder="Optional unless BUILD_API_KEY is set on server"
+                  className="w-full min-h-[40px] px-3 text-xs bg-white border border-slate-200 rounded-lg"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowCustomBuildServer(!showCustomBuildServer)}
+                className="text-[11px] font-medium text-slate-600 hover:text-slate-900 underline"
+              >
+                {showCustomBuildServer ? 'Use default app server (/api/build/generate-apk)' : 'Target local .NET 8 build server URL'}
+              </button>
+
+              {showCustomBuildServer && (
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                    .NET 8 Server Base URL
+                  </label>
+                  <input
+                    type="url"
+                    value={customBuildServerUrl}
+                    onChange={(e) => setCustomBuildServerUrl(e.target.value)}
+                    placeholder="http://localhost:5000"
+                    className="w-full min-h-[40px] px-3 text-xs bg-white border border-slate-200 rounded-lg"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={apkBuilding}
+                onClick={handleCreateApk}
+                className="min-h-[44px] px-4 bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium rounded-xl flex items-center justify-center gap-2 disabled:opacity-50 transition-colors"
+              >
+                {apkBuilding ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Building APK...</span>
+                  </>
+                ) : (
+                  <>
+                    <Package className="w-4 h-4" />
+                    <span>Build &amp; Download APK</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleDownloadApkKit}
+                className="min-h-[44px] px-4 border border-slate-300 hover:bg-slate-50 text-slate-900 text-xs font-medium rounded-xl flex items-center justify-center gap-2 transition-colors"
+              >
+                <Download className="w-4 h-4 text-teal-700" />
+                <span>Download APK Kit (.zip)</span>
+              </button>
+            </div>
+
+            {apkStatus && (
+              <div
+                className={`p-3 rounded-xl text-xs leading-relaxed border ${
+                  apkStatus.kind === 'error'
+                    ? 'bg-rose-50 border-rose-200 text-rose-800'
+                    : apkStatus.kind === 'kit' || apkStatus.kind === 'permission'
+                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    : 'bg-teal-50 border-teal-200 text-teal-900'
+                }`}
+              >
+                <p>{apkStatus.text}</p>
+                {apkStatus.kind === 'kit' && (
+                  <button
+                    type="button"
+                    onClick={handleDownloadApkKit}
+                    className="mt-2 inline-flex items-center gap-1.5 font-semibold underline"
+                  >
+                    <FileCode2 className="w-3.5 h-3.5" />
+                    Download mizan-health-android-kit.zip now
+                  </button>
+                )}
+                {apkStatus.kind === 'permission' && cachedApkUri && (
+                  <button
+                    type="button"
+                    onClick={() => void openCapacitorApkUri(cachedApkUri)}
+                    className="mt-2 inline-flex items-center gap-1.5 font-semibold underline"
+                  >
+                    <Package className="w-3.5 h-3.5" />
+                    Retry Install from Cache
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Capacitor FileOpener Installation Instructions */}
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2">
+              <p className="text-xs font-semibold text-slate-900">
+                Install Downloaded APK via Capacitor FileOpener
+              </p>
+              <ol className="list-decimal list-inside text-[11px] text-slate-600 space-y-1 leading-relaxed">
+                <li>
+                  Ensure <code className="font-mono text-slate-800">@capacitor/filesystem</code> and{' '}
+                  <code className="font-mono text-slate-800">@capacitor-community/file-opener</code> are synced with{' '}
+                  <code className="font-mono text-slate-800">REQUEST_INSTALL_PACKAGES</code> + <code className="font-mono text-slate-800">FileProvider</code>.
+                </li>
+                <li>
+                  Convert the downloaded <code className="font-mono text-slate-800">Blob</code> to Base64 and write it to{' '}
+                  <code className="font-mono text-slate-800">Directory.Cache</code> using{' '}
+                  <code className="font-mono text-slate-800">Filesystem.writeFile()</code>.
+                </li>
+                <li>
+                  Call{' '}
+                  <code className="font-mono text-slate-800">
+                    FileOpener.open(&#123; filePath: uri, contentType: &apos;application/vnd.android.package-archive&apos; &#125;)
+                  </code>{' '}
+                  (see <code className="font-mono text-slate-800">apk-installer.service.ts</code>).
+                </li>
+                <li>
+                  On Android 8+, approve <strong>Install unknown apps</strong> for Mizan Health when prompted, then tap <strong>Install</strong>.
+                </li>
+              </ol>
+            </div>
             {showBlueprint && (
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-[11px] font-mono text-slate-700 space-y-1">
                 <p>mobile-stack/README.md (Setup &amp; Capacitor Android guide)</p>
                 <p>mobile-stack/ANDROID_APK_BUILD_GUIDE.md (Debug &amp; Release APK Guide)</p>
-                <p>mobile-stack/GOOGLE_SIGNIN_SETUP.md (Cloud Console, SHA-1 &amp; Tests)</p>
+                <p>mobile-stack/PLAY_STORE_PUBLISHING_GUIDE.md (.AAB, Data Safety &amp; Policy)</p>
                 <p>mobile-stack/AUTO_ACTIVITY_ARCHITECTURE.md (Sync Diagram &amp; Checklist)</p>
                 <p>mobile-stack/android/app/build.gradle &amp; keystore.properties.example</p>
-                <p>mobile-stack/android/app/src/main/AndroidManifest.xml</p>
+                <p>mobile-stack/android/app/src/main/AndroidManifest.xml &amp; file_paths.xml</p>
                 <p>mobile-stack/android/.../ActivityTrackingService.kt &amp; Plugin.kt</p>
                 <p>mobile-stack/frontend/src/environments/environment.prod.ts</p>
-                <p>mobile-stack/backend/Program.cs (ASP.NET Core + JWT + Google JWKS)</p>
-                <p>mobile-stack/backend/Controllers/AuthController.cs (/google-login)</p>
+                <p>mobile-stack/backend/Program.cs (ASP.NET Core + JWT Bearer)</p>
+                <p>mobile-stack/backend/Controllers/AuthController.cs (/register, /login)</p>
+                <p>mobile-stack/backend/Controllers/BuildController.cs (/build/generate-apk)</p>
                 <p>mobile-stack/backend/Controllers/ActivitiesController.cs (/sync, /today)</p>
                 <p>mobile-stack/backend/Services/MissingSyncMonitorService.cs</p>
                 <p>mobile-stack/backend/Migrations/20261206_AddActivitySessions.cs</p>
+                <p>mobile-stack/frontend/src/app/services/apk-installer.service.ts</p>
                 <p>mobile-stack/frontend/src/app/services/auto-activity.service.ts</p>
                 <p>mobile-stack/frontend/src/app/services/sqlite-activity-queue.service.ts</p>
-                <p>mobile-stack/frontend/src/app/pages/activity-dashboard/</p>
+                <p>mobile-stack/frontend/src/app/pages/activity-dashboard/ &amp; settings/</p>
               </div>
             )}
           </section>

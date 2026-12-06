@@ -25,7 +25,6 @@ import {
   saveSyncQueue,
   todayISO,
 } from './services/healthStore';
-import { signInWithGoogleWeb, signOutGoogleWeb } from './services/firebaseAuth';
 import {
   ActivityLog,
   ActivitySession,
@@ -447,31 +446,6 @@ export default function App() {
     }
   };
 
-  const handleWebGoogleSignIn = async () => {
-    setAuthError(null);
-    setAuthBusy(true);
-    try {
-      const idToken = await signInWithGoogleWeb();
-      const res = await apiRequest<{ token: string; user: UserProfile }>('/api/auth/google-login', {
-        method: 'POST',
-        body: JSON.stringify({ idToken }),
-      });
-      setAuthToken(res.token);
-      setShowAuthModal(false);
-      await hydrateFromServer(res.token);
-      triggerNotification('Google Sign-In Connected', `Signed in as ${res.user.email}.`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google Sign-In failed';
-      if (msg.toLowerCase().includes('popup-closed-by-user') || msg.toLowerCase().includes('cancelled')) {
-        setAuthError('Google Sign-In was cancelled.');
-      } else {
-        setAuthError(msg);
-      }
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
   return (
     <>
       <div className="min-h-screen bg-slate-50 text-slate-900 pb-20 lg:pb-10 no-print">
@@ -609,6 +583,7 @@ export default function App() {
               weights={workspace.weights}
               reminders={workspace.reminders}
               isAuthenticated={Boolean(authToken)}
+              authToken={authToken}
               pendingSyncCount={syncQueue.length}
               isSyncing={isSyncing}
               onLogWeight={handleLogWeight}
@@ -617,7 +592,6 @@ export default function App() {
               onSyncNow={() => authToken && hydrateFromServer(authToken)}
               onOpenAuthModal={() => setShowAuthModal(true)}
               onLogout={() => {
-                void signOutGoogleWeb();
                 setAuthToken(null);
               }}
               onSendTestNotification={triggerNotification}
@@ -757,39 +731,6 @@ export default function App() {
                     : 'Sign In'}
                 </button>
               </form>
-
-              <div className="relative flex items-center py-1">
-                <div className="flex-grow border-t border-slate-200" />
-                <span className="px-3 text-xs text-slate-400">or</span>
-                <div className="flex-grow border-t border-slate-200" />
-              </div>
-
-              <button
-                type="button"
-                disabled={authBusy}
-                onClick={handleWebGoogleSignIn}
-                className="w-full min-h-[48px] border border-slate-300 hover:bg-slate-50 text-slate-900 text-sm font-medium rounded-xl flex items-center justify-center gap-2.5 disabled:opacity-50 transition-colors"
-              >
-                <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="#4285F4"
-                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                  />
-                  <path
-                    fill="#EA4335"
-                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                  />
-                </svg>
-                Sign in with Google
-              </button>
             </div>
           </div>
         )}

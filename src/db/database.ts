@@ -171,13 +171,6 @@ export function initDatabase(): void {
     );
   `);
 
-  // Non-destructive additive migration: add google_id column if missing
-  const userCols = db.prepare('PRAGMA table_info(users)').all() as { name: string }[];
-  if (!userCols.some((c) => c.name === 'google_id')) {
-    db.exec('ALTER TABLE users ADD COLUMN google_id TEXT;');
-  }
-  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_id ON users(google_id) WHERE google_id IS NOT NULL;');
-
   // Idempotent seed for Egyptian Food Database
   const insertFood = db.prepare(`
     INSERT OR IGNORE INTO foods (

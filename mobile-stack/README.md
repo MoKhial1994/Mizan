@@ -12,13 +12,15 @@ This directory contains the open-source mobile + .NET backend architecture deliv
 ```
 mobile-stack/
 ├── README.md
-├── GOOGLE_SIGNIN_SETUP.md
+├── ANDROID_APK_BUILD_GUIDE.md
+├── AUTO_ACTIVITY_ARCHITECTURE.md
 ├── backend/
 │   ├── Program.cs
 │   ├── appsettings.json
 │   ├── Controllers/AuthController.cs
+│   ├── Controllers/ActivitiesController.cs
 │   ├── Data/AppDbContext.cs
-│   ├── Migrations/20261206_AddGoogleIdToUsers.cs
+│   ├── Migrations/20261206_RemoveGoogleIdFromUsers.cs
 │   ├── Models/HealthEntities.cs
 │   └── Services/FcmNotificationService.cs
 ├── frontend/

@@ -18,7 +18,6 @@ public class AppDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<AppUser>().HasIndex(u => u.Email).IsUnique();
-        modelBuilder.Entity<AppUser>().HasIndex(u => u.GoogleId).IsUnique();
         modelBuilder.Entity<MealLog>().HasIndex(m => new { m.UserId, m.ClientSyncId }).IsUnique();
         modelBuilder.Entity<ActivityLog>().HasIndex(a => new { a.UserId, a.ClientSyncId }).IsUnique();
         modelBuilder.Entity<ActivitySession>().HasIndex(s => new { s.UserId, s.ClientSyncId }).IsUnique();

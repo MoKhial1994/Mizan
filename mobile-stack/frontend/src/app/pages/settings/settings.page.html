@@ -1,0 +1,61 @@
+<ion-header>
+  <ion-toolbar>
+    <ion-title>Settings &amp; App Updates</ion-title>
+  </ion-toolbar>
+</ion-header>
+
+<ion-content class="ion-padding">
+  <ion-card>
+    <ion-card-header>
+      <ion-card-subtitle>Developer / Self-Update</ion-card-subtitle>
+      <ion-card-title>Build &amp; Install APK</ion-card-title>
+    </ion-card-header>
+
+    <ion-card-content>
+      <p class="ion-margin-bottom">
+        Trigger a fresh Android debug build on your .NET 8 server, download it to device cache, and open the Android installer.
+      </p>
+
+      <ion-item class="ion-margin-bottom">
+        <ion-input
+          label="Build API Key (if required by server)"
+          labelPlacement="stacked"
+          type="password"
+          [(ngModel)]="buildKeyInput"
+          placeholder="Optional X-Build-Api-Key"
+        ></ion-input>
+      </ion-item>
+
+      <ion-button
+        expand="block"
+        color="primary"
+        [disabled]="isBusy"
+        (click)="onBuildAndInstall()"
+      >
+        <ion-spinner *ngIf="isBusy" name="crescent" slot="start"></ion-spinner>
+        <ion-icon *ngIf="!isBusy" slot="start" name="cloud-download-outline"></ion-icon>
+        {{ isBusy ? 'Working...' : 'Build & Install Latest APK' }}
+      </ion-button>
+
+      <div *ngIf="statusMessage" class="ion-margin-top">
+        <ion-text color="medium">{{ statusMessage }}</ion-text>
+      </div>
+
+      <ion-card *ngIf="stage === 'needs_permission'" color="warning" class="ion-margin-top">
+        <ion-card-content>
+          <p>
+            <strong>Permission Required:</strong> Open Android
+            <em>Settings -&gt; Apps -&gt; Mizan Health -&gt; Install unknown apps</em>, toggle <strong>Allow from this source</strong>, then tap Retry Install.
+          </p>
+          <ion-button expand="block" fill="solid" color="dark" class="ion-margin-top" (click)="onRetryInstall()">
+            Retry Install
+          </ion-button>
+        </ion-card-content>
+      </ion-card>
+
+      <ion-card *ngIf="errorMessage" color="danger" class="ion-margin-top">
+        <ion-card-content>{{ errorMessage }}</ion-card-content>
+      </ion-card>
+    </ion-card-content>
+  </ion-card>
+</ion-content>

@@ -1,6 +1,8 @@
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import express, { NextFunction, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
@@ -14,132 +16,132 @@ const JWT_SECRET = process.env.JWT_SECRET && process.env.JWT_SECRET.trim().lengt
   ? process.env.JWT_SECRET
   : crypto.randomBytes(32).toString('hex');
 
-let firebaseCfg: { projectId?: string; oAuthClientId?: string } = {};
-try {
-  const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-  if (fs.existsSync(cfgPath)) {
-    firebaseCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-  }
-} catch {
-  firebaseCfg = {};
-}
+const execFileAsync = promisify(execFile);
+let apkBuildInProgress = false;
+const apkBuildHits = new Map<string, number[]>();
 
-const GOOGLE_CLIENT_ID = (
-  process.env.GOOGLE_CLIENT_ID ||
-  process.env.VITE_GOOGLE_CLIENT_ID ||
-  firebaseCfg.oAuthClientId ||
-  ''
-).trim();
-const FIREBASE_PROJECT_ID = (firebaseCfg.projectId || '').trim();
-
-// Simple in-memory sliding-window rate limiter for /api/auth/google-login
-const googleLoginHits = new Map<string, number[]>();
-function rateLimitGoogleLogin(req: Request, res: Response, next: NextFunction): void {
-  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+function rateLimitApkBuild(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const key = String(req.userId || req.ip || 'unknown');
   const now = Date.now();
-  const windowMs = 60_000;
-  const maxAttempts = 10;
-  const recent = (googleLoginHits.get(ip) || []).filter((ts) => now - ts < windowMs);
-  if (recent.length >= maxAttempts) {
-    res.status(429).json({ error: 'Too many sign-in attempts. Please wait a minute and try again.' });
+  const recent = (apkBuildHits.get(key) || []).filter((ts) => now - ts < 300_000);
+  if (recent.length >= 2) {
+    res.status(429).json({ error: 'Build rate limit reached. Please wait 5 minutes before triggering another build.' });
     return;
   }
   recent.push(now);
-  googleLoginHits.set(ip, recent);
+  apkBuildHits.set(key, recent);
   next();
 }
 
-// Cached Google JWKS keys
-interface GoogleJwk {
-  kid: string;
-  kty: string;
-  alg?: string;
-  use?: string;
-  n: string;
-  e: string;
-}
-// Cached JWKS keys per URL
-const jwksCache = new Map<string, { keys: GoogleJwk[]; expiresAt: number }>();
+const CRC32_TABLE = (() => {
+  const tbl = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let j = 0; j < 8; j++) {
+      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    tbl[i] = c >>> 0;
+  }
+  return tbl;
+})();
 
-async function getJwksFromUrl(url: string): Promise<GoogleJwk[]> {
-  const cached = jwksCache.get(url);
-  if (cached && Date.now() < cached.expiresAt) {
-    return cached.keys;
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
   }
-  const resp = await fetch(url);
-  if (!resp.ok) {
-    throw new Error('Unable to fetch public signing keys');
-  }
-  const data = (await resp.json()) as { keys?: GoogleJwk[] };
-  const cacheControl = resp.headers.get('cache-control') || '';
-  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
-  const ttlMs = maxAgeMatch ? Number(maxAgeMatch[1]) * 1000 : 3600_000;
-  const keys = Array.isArray(data.keys) ? data.keys : [];
-  jwksCache.set(url, { keys, expiresAt: Date.now() + ttlMs });
-  return keys;
+  return (c ^ 0xffffffff) >>> 0;
 }
 
-interface VerifiedGooglePayload {
-  sub: string;
-  email: string;
-  email_verified?: boolean;
-  name?: string;
-  iss?: string;
-  iat?: number;
+function createZipBuffer(entries: { name: string; data: Buffer }[]): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name.replace(/\\/g, '/'), 'utf8');
+    const data = entry.data;
+    const sum = crc32(data);
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0x0800, 6);
+    localHeader.writeUInt16LE(0, 8);
+    localHeader.writeUInt16LE(0, 10);
+    localHeader.writeUInt16LE(0, 12);
+    localHeader.writeUInt32LE(sum, 14);
+    localHeader.writeUInt32LE(data.length, 18);
+    localHeader.writeUInt32LE(data.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+
+    localParts.push(localHeader, nameBuf, data);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0x0800, 8);
+    centralHeader.writeUInt16LE(0, 10);
+    centralHeader.writeUInt16LE(0, 12);
+    centralHeader.writeUInt16LE(0, 14);
+    centralHeader.writeUInt32LE(sum, 16);
+    centralHeader.writeUInt32LE(data.length, 20);
+    centralHeader.writeUInt32LE(data.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+
+    centralParts.push(centralHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + data.length;
+  }
+
+  const centralDir = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralDir.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralDir, eocd]);
 }
 
-async function verifyGoogleIdToken(idToken: string, googleClientId: string): Promise<VerifiedGooglePayload> {
-  // Reject access tokens (ya29...) and non-JWT strings
-  if (!idToken.startsWith('ey') || idToken.split('.').length !== 3) {
-    throw new Error('Invalid ID token format');
+function collectMobileStackZipEntries(dir: string, zipPrefix: string): { name: string; data: Buffer }[] {
+  const skippedNames = new Set([
+    'node_modules',
+    'build',
+    '.gradle',
+    'dist',
+    'www',
+    'keystore.properties',
+    'local.properties',
+    'google-services.json',
+  ]);
+  const out: { name: string; data: Buffer }[] = [];
+  if (!fs.existsSync(dir)) return out;
+
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (skippedNames.has(entry.name) || entry.name.endsWith('.jks') || entry.name.endsWith('.keystore')) {
+      continue;
+    }
+    const fullPath = path.join(dir, entry.name);
+    const relName = `${zipPrefix}/${entry.name}`;
+    if (entry.isDirectory()) {
+      out.push(...collectMobileStackZipEntries(fullPath, relName));
+    } else if (entry.isFile()) {
+      out.push({ name: relName, data: fs.readFileSync(fullPath) });
+    }
   }
-  const decodedComplete = jwt.decode(idToken, { complete: true }) as
-    | { header?: { kid?: string; alg?: string }; payload?: { iss?: string } }
-    | null;
-  const kid = decodedComplete?.header?.kid;
-  const rawIss = decodedComplete?.payload?.iss || '';
-  if (!kid) {
-    throw new Error('Missing key identifier in ID token');
-  }
-
-  const isFirebaseIssuer =
-    Boolean(FIREBASE_PROJECT_ID) &&
-    rawIss === `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
-
-  const jwksUrl = isFirebaseIssuer
-    ? 'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'
-    : 'https://www.googleapis.com/oauth2/v3/certs';
-
-  const keys = await getJwksFromUrl(jwksUrl);
-  const jwk = keys.find((k) => k.kid === kid && k.kty === 'RSA');
-  if (!jwk) {
-    throw new Error('Matching Google signing key not found');
-  }
-  const publicKey = crypto.createPublicKey({
-    key: { kty: jwk.kty, n: jwk.n, e: jwk.e },
-    format: 'jwk',
-  });
-
-  const expectedIssuer: [string, ...string[]] = isFirebaseIssuer
-    ? [`https://securetoken.google.com/${FIREBASE_PROJECT_ID}`]
-    : ['https://accounts.google.com', 'accounts.google.com'];
-  const expectedAudience = isFirebaseIssuer ? FIREBASE_PROJECT_ID : googleClientId;
-
-  const payload = jwt.verify(idToken, publicKey, {
-    algorithms: ['RS256'],
-    issuer: expectedIssuer,
-    audience: expectedAudience,
-  }) as VerifiedGooglePayload;
-
-  if (!payload.sub || !payload.email || payload.email_verified !== true) {
-    throw new Error('Google account email is not verified');
-  }
-  // Enforce strict 1-hour maximum token age
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (!payload.iat || nowSec - payload.iat > 3600) {
-    throw new Error('Google ID token has expired (older than 1 hour)');
-  }
-  return payload;
+  return out;
 }
 
 interface AuthedRequest extends Request {
@@ -264,50 +266,6 @@ async function startServer() {
     }
     const token = signToken(Number(row.id));
     res.json({ token, user: formatUserRow(row) });
-  });
-
-  app.post('/api/auth/google-login', rateLimitGoogleLogin, async (req, res) => {
-    const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
-    if (!idToken) {
-      res.status(400).json({ error: 'idToken is required' });
-      return;
-    }
-    if (!GOOGLE_CLIENT_ID) {
-      res.status(503).json({ error: 'Google Sign-In is not configured on the server (GOOGLE_CLIENT_ID missing)' });
-      return;
-    }
-
-    try {
-      const payload = await verifyGoogleIdToken(idToken, GOOGLE_CLIENT_ID);
-      const googleId = payload.sub;
-      const cleanEmail = payload.email.trim().toLowerCase();
-      const displayName = (payload.name || cleanEmail.split('@')[0]).slice(0, 80);
-
-      let row = db
-        .prepare('SELECT * FROM users WHERE google_id = ? OR email = ? LIMIT 1')
-        .get(googleId, cleanEmail) as Record<string, unknown> | undefined;
-
-      if (!row) {
-        const result = db
-          .prepare(`
-            INSERT INTO users (email, password_hash, google_id, name)
-            VALUES (?, '', ?, ?)
-          `)
-          .run(cleanEmail, googleId, displayName);
-        const userId = Number(result.lastInsertRowid);
-        seedInitialUserWorkspace(userId, 130);
-        row = db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as Record<string, unknown>;
-      } else if (!row.google_id) {
-        db.prepare('UPDATE users SET google_id = ? WHERE id = ?').run(googleId, Number(row.id));
-        row = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(row.id)) as Record<string, unknown>;
-      }
-
-      const token = signToken(Number(row.id));
-      res.json({ token, user: formatUserRow(row) });
-    } catch {
-      // Never log full tokens or leak verification internals
-      res.status(401).json({ error: 'Invalid or expired Google ID token' });
-    }
   });
 
   app.get('/api/profile', authenticate, (req: AuthedRequest, res) => {
@@ -786,6 +744,97 @@ async function startServer() {
       enabled: Boolean(r.enabled),
     }));
     res.json(updated);
+  });
+
+  // --- Android APK Build & Export Kit ---
+  app.get('/api/build/export-kit', (_req, res) => {
+    const mobileStackDir = path.resolve(process.cwd(), 'mobile-stack');
+    const entries = collectMobileStackZipEntries(mobileStackDir, 'mizan-health-mobile-stack');
+    entries.push(
+      {
+        name: 'mizan-health-mobile-stack/build-apk.sh',
+        data: Buffer.from(
+          '#!/usr/bin/env bash\nset -e\ncd "$(dirname "$0")/frontend"\nnpm install\nnpm run build:prod\nif [ ! -f "../android/gradlew" ]; then npx cap add android || true; fi\nnpx cap sync android\ncd ../android\nchmod +x gradlew\n./gradlew assembleDebug\necho "APK ready at android/app/build/outputs/apk/debug/app-debug.apk"\n',
+          'utf8'
+        ),
+      },
+      {
+        name: 'mizan-health-mobile-stack/build-apk.bat',
+        data: Buffer.from(
+          '@echo off\r\ncd /d "%~dp0frontend"\r\ncall npm install\r\ncall npm run build:prod\r\nif not exist "..\\android\\gradlew.bat" call npx cap add android\r\ncall npx cap sync android\r\ncd /d "%~dp0android"\r\ncall gradlew.bat assembleDebug\r\necho APK ready at android\\app\\build\\outputs\\apk\\debug\\app-debug.apk\r\n',
+          'utf8'
+        ),
+      }
+    );
+    const zip = createZipBuffer(entries);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="mizan-health-android-kit.zip"');
+    res.send(zip);
+  });
+
+  app.post('/api/build/generate-apk', authenticate, rateLimitApkBuild, async (req: AuthedRequest, res) => {
+    const expectedKey = (process.env.BUILD_API_KEY || '').trim();
+    if (expectedKey) {
+      const providedKey = String(req.headers['x-build-api-key'] || '');
+      const a = Buffer.from(expectedKey, 'utf8');
+      const b = Buffer.from(providedKey, 'utf8');
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        res.status(403).json({ error: 'Invalid build authorization key' });
+        return;
+      }
+    }
+
+    if (apkBuildInProgress) {
+      res.status(409).json({ error: 'An APK build is already running on the server. Please wait.' });
+      return;
+    }
+
+    const androidRoot = path.resolve(
+      process.env.ANDROID_PROJECT_PATH || path.resolve(process.cwd(), 'mobile-stack/android')
+    );
+    const isWin = process.platform === 'win32';
+    const wrapperPath = path.join(androidRoot, isWin ? 'gradlew.bat' : 'gradlew');
+
+    let hasJavaAndSdk = Boolean(process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT);
+    if (hasJavaAndSdk) {
+      try {
+        await execFileAsync('java', ['-version'], { timeout: 5000 });
+      } catch {
+        hasJavaAndSdk = false;
+      }
+    }
+
+    if (!fs.existsSync(wrapperPath) || !hasJavaAndSdk) {
+      res.status(422).json({
+        error:
+          'Android SDK / JDK 17 is not installed on this cloud host. Download the APK Build Kit (.zip) to compile on your PC, or connect your local .NET 8 Build Server URL.',
+        code: 'ANDROID_TOOLCHAIN_MISSING',
+        kitDownloadUrl: '/api/build/export-kit',
+      });
+      return;
+    }
+
+    apkBuildInProgress = true;
+    try {
+      await execFileAsync(wrapperPath, ['assembleDebug', '--no-daemon'], {
+        cwd: androidRoot,
+        timeout: 300_000,
+      });
+
+      const apkPath = path.resolve(androidRoot, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk');
+      if (!apkPath.startsWith(androidRoot + path.sep) || !fs.existsSync(apkPath)) {
+        res.status(404).json({ error: 'Build completed but app-debug.apk was not found.' });
+        return;
+      }
+
+      res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+      res.setHeader('Content-Disposition', 'attachment; filename="mizan-health-debug.apk"');
+      fs.createReadStream(apkPath).pipe(res);
+    } catch {
+      res.status(500).json({ error: 'APK compilation failed on the server.' });
+    } finally {
+      apkBuildInProgress = false;
+    }
   });
 
   // --- Vite / Static Serving ---
