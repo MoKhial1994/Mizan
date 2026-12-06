@@ -1,0 +1,81 @@
+<ion-header>
+  <ion-toolbar>
+    <ion-title>Mizan Health</ion-title>
+  </ion-toolbar>
+</ion-header>
+
+<ion-content class="ion-padding">
+  <div class="auth-container">
+    <h1>{{ mode === 'login' ? 'Sign In' : 'Create Account' }}</h1>
+    <p class="subtitle">Sync your Egyptian meal logs, low-impact activity, and pantry stock.</p>
+
+    <ion-segment [(ngModel)]="mode" class="ion-margin-bottom">
+      <ion-segment-button value="login">
+        <ion-label>Sign In</ion-label>
+      </ion-segment-button>
+      <ion-segment-button value="register">
+        <ion-label>Register</ion-label>
+      </ion-segment-button>
+    </ion-segment>
+
+    <ion-card *ngIf="errorMessage" color="danger">
+      <ion-card-content>{{ errorMessage }}</ion-card-content>
+    </ion-card>
+
+    <form (ngSubmit)="submitEmailAuth()">
+      <ion-item *ngIf="mode === 'register'">
+        <ion-input
+          label="Full Name"
+          labelPlacement="stacked"
+          [(ngModel)]="name"
+          name="name"
+          type="text"
+          placeholder="Mohamed"
+        ></ion-input>
+      </ion-item>
+
+      <ion-item>
+        <ion-input
+          label="Email"
+          labelPlacement="stacked"
+          [(ngModel)]="email"
+          name="email"
+          type="email"
+          required
+          autocomplete="email"
+        ></ion-input>
+      </ion-item>
+
+      <ion-item class="ion-margin-bottom">
+        <ion-input
+          label="Password"
+          labelPlacement="stacked"
+          [(ngModel)]="password"
+          name="password"
+          type="password"
+          required
+          minlength="6"
+        ></ion-input>
+      </ion-item>
+
+      <ion-button expand="block" type="submit" [disabled]="loading">
+        {{ loading ? 'Please wait...' : (mode === 'login' ? 'Sign In with Email' : 'Create Account') }}
+      </ion-button>
+    </form>
+
+    <div class="divider ion-text-center ion-margin-vertical">
+      <ion-text color="medium">or</ion-text>
+    </div>
+
+    <ion-button
+      expand="block"
+      fill="outline"
+      color="dark"
+      [disabled]="loading"
+      (click)="onGoogleSignIn()"
+    >
+      <ion-icon slot="start" name="logo-google"></ion-icon>
+      Sign in with Google
+    </ion-button>
+  </div>
+</ion-content>

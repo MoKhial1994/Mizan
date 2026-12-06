@@ -1,0 +1,65 @@
+<ion-content class="ion-padding">
+  <!-- Background Tracking Status Banner -->
+  <ion-card [color]="trackingEnabled ? 'success' : 'light'">
+    <ion-card-content class="banner-row">
+      <div>
+        <strong>{{ trackingEnabled ? 'Background tracking is ON' : 'Enable background tracking' }}</strong>
+        <p>Auto-detects walking, running &amp; cycling after 3 min movement.</p>
+      </div>
+      <ion-button size="small" (click)="toggleBackgroundTracking()">
+        {{ trackingEnabled ? 'Pause' : 'Enable' }}
+      </ion-button>
+    </ion-card-content>
+  </ion-card>
+
+  <!-- Today's Auto-Tracked Activity Card -->
+  <ion-card>
+    <ion-card-header>
+      <ion-card-subtitle>Auto-Detected Summary</ion-card-subtitle>
+      <ion-card-title>Today's Auto-Tracked Activity</ion-card-title>
+    </ion-card-header>
+    <ion-card-content>
+      <ion-grid>
+        <ion-row>
+          <ion-col size="4">
+            <div class="stat-val">{{ todaySteps | number }}</div>
+            <div class="stat-lbl">Steps</div>
+          </ion-col>
+          <ion-col size="4">
+            <div class="stat-val">{{ totalDistanceKm }} km</div>
+            <div class="stat-lbl">Distance</div>
+          </ion-col>
+          <ion-col size="4">
+            <div class="stat-val">{{ totalCalories }} kcal</div>
+            <div class="stat-lbl">Burned</div>
+          </ion-col>
+        </ion-row>
+      </ion-grid>
+
+      <!-- Live Active Session Counter -->
+      <div *ngIf="liveUpdate?.isSessionActive" class="live-counter ion-margin-top">
+        <strong>Live {{ liveUpdate?.detectedType | titlecase }}</strong>
+        <p>
+          {{ liveUpdate?.activeSessionSteps }} steps ·
+          {{ liveUpdate?.activeSessionDistanceKm | number:'1.2-2' }} km ·
+          {{ (liveUpdate?.activeSessionDurationSec || 0) / 60 | number:'1.0-0' }} min
+        </p>
+      </div>
+    </ion-card-content>
+  </ion-card>
+
+  <!-- Timeline of Auto-Detected Sessions -->
+  <ion-list>
+    <ion-list-header>
+      <ion-label>Detected Activity Timeline</ion-label>
+    </ion-list-header>
+    <ion-item *ngFor="let s of sessions">
+      <ion-label>
+        <h2>{{ s.type | titlecase }} ({{ s.durationMinutes }} min)</h2>
+        <p>{{ s.steps }} steps · {{ s.distanceKm }} km · {{ s.caloriesBurned }} kcal</p>
+      </ion-label>
+      <ion-button fill="clear" slot="end" (click)="editSession(s)">Edit</ion-button>
+      <ion-button fill="clear" color="danger" slot="end" (click)="deleteSession(s)">Delete</ion-button>
+    </ion-item>
+  </ion-list>
+</ion-content>

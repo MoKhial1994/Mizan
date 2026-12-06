@@ -1,0 +1,8 @@
+{
+  "name": "Mizan Health",
+  "description": "Personal Egyptian nutrition, fat-loss, low-impact activity, and grocery stock tracker built around a sustainable 2,200 kcal plan.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

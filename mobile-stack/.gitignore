@@ -1,0 +1,14 @@
+# Signing keys and local SDK paths (never commit)
+*.jks
+*.keystore
+android/keystore.properties
+android/local.properties
+android/app/google-services.json
+
+# Build artifacts
+www/
+dist/
+android/build/
+android/app/build/
+android/.gradle/
+node_modules/
