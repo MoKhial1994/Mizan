@@ -772,17 +772,47 @@ async function startServer() {
     res.send(zip);
   });
 
-  app.post('/api/build/generate-apk', authenticate, rateLimitApkBuild, async (req: AuthedRequest, res) => {
-    const expectedKey = (process.env.BUILD_API_KEY || '').trim();
-    if (expectedKey) {
-      const providedKey = String(req.headers['x-build-api-key'] || '');
-      const a = Buffer.from(expectedKey, 'utf8');
-      const b = Buffer.from(providedKey, 'utf8');
-      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-        res.status(403).json({ error: 'Invalid build authorization key' });
-        return;
-      }
+  app.get('/api/build/apk-status', (_req, res) => {
+    const prebuiltCandidates = [
+      path.resolve(process.cwd(), 'mobile-stack/android/app/build/outputs/apk/debug/app-debug.apk'),
+      path.resolve(process.cwd(), 'public/downloads/mizan-health-debug.apk'),
+    ];
+    const existingApk = prebuiltCandidates.find((p) => {
+      if (!fs.existsSync(p)) return false;
+      const stat = fs.statSync(p);
+      return stat.size > 100_000;
+    });
+    if (!existingApk) {
+      res.json({ available: false, sizeBytes: 0 });
+      return;
     }
+    const stat = fs.statSync(existingApk);
+    res.json({ available: true, sizeBytes: stat.size, fileName: 'mizan-health-debug.apk' });
+  });
+
+  app.get('/api/build/download-apk', (_req, res) => {
+    const prebuiltCandidates = [
+      path.resolve(process.cwd(), 'mobile-stack/android/app/build/outputs/apk/debug/app-debug.apk'),
+      path.resolve(process.cwd(), 'public/downloads/mizan-health-debug.apk'),
+    ];
+    const existingApk = prebuiltCandidates.find((p) => {
+      if (!fs.existsSync(p)) return false;
+      return fs.statSync(p).size > 100_000;
+    });
+    if (!existingApk) {
+      res.status(404).json({
+        error: 'Compiled APK not built yet on this host. Click Rebuild & Download APK or download the APK Kit (.zip).',
+      });
+      return;
+    }
+    const stat = fs.statSync(existingApk);
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.setHeader('Content-Length', String(stat.size));
+    res.setHeader('Content-Disposition', 'attachment; filename="mizan-health-debug.apk"');
+    fs.createReadStream(existingApk).pipe(res);
+  });
+
+  app.post('/api/build/generate-apk', rateLimitApkBuild, async (_req, res) => {
 
     if (apkBuildInProgress) {
       res.status(409).json({ error: 'An APK build is already running on the server. Please wait.' });
@@ -795,10 +825,19 @@ async function startServer() {
     const isWin = process.platform === 'win32';
     const wrapperPath = path.join(androidRoot, isWin ? 'gradlew.bat' : 'gradlew');
 
-    let hasJavaAndSdk = Boolean(process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT);
+    const detectedSdk =
+      process.env.ANDROID_HOME ||
+      process.env.ANDROID_SDK_ROOT ||
+      (fs.existsSync('/opt/android-sdk/platforms') ? '/opt/android-sdk' : '');
+    const detectedJavaHome =
+      process.env.JAVA_HOME ||
+      (fs.existsSync('/usr/lib/jvm/java-17-openjdk-amd64/bin/java') ? '/usr/lib/jvm/java-17-openjdk-amd64' : '');
+
+    let hasJavaAndSdk = Boolean(detectedSdk);
     if (hasJavaAndSdk) {
       try {
-        await execFileAsync('java', ['-version'], { timeout: 5000 });
+        const javaBin = detectedJavaHome ? path.join(detectedJavaHome, 'bin', 'java') : 'java';
+        await execFileAsync(javaBin, ['-version'], { timeout: 5000 });
       } catch {
         hasJavaAndSdk = false;
       }
@@ -807,7 +846,7 @@ async function startServer() {
     if (!fs.existsSync(wrapperPath) || !hasJavaAndSdk) {
       res.status(422).json({
         error:
-          'Android SDK / JDK 17 is not installed on this cloud host. Download the APK Build Kit (.zip) to compile on your PC, or connect your local .NET 8 Build Server URL.',
+          'Android SDK / JDK 17 is not installed on this cloud host. Download the APK Build Kit (.zip) to compile on your PC.',
         code: 'ANDROID_TOOLCHAIN_MISSING',
         kitDownloadUrl: '/api/build/export-kit',
       });
@@ -816,8 +855,15 @@ async function startServer() {
 
     apkBuildInProgress = true;
     try {
+      const buildEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        ANDROID_HOME: detectedSdk,
+        ANDROID_SDK_ROOT: detectedSdk,
+        ...(detectedJavaHome ? { JAVA_HOME: detectedJavaHome } : {}),
+      };
       await execFileAsync(wrapperPath, ['assembleDebug', '--no-daemon'], {
         cwd: androidRoot,
+        env: buildEnv,
         timeout: 300_000,
       });
 
@@ -841,8 +887,28 @@ async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
+    });
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result?.code) {
+          next();
+          return;
+        }
+        const patchedCode = result.code
+          .replace(
+            'transport.connect(createHMRHandler(handleMessage));',
+            '/* HMR WebSocket disabled in AI Studio proxy */'
+          )
+          .replace('throw new SendBeforeConnectError("send was called before connect");', 'return;')
+          .replace('throw new SendBeforeConnectError("invoke was called before connect");', 'return;');
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.send(patchedCode);
+      } catch {
+        next();
+      }
     });
     app.use(vite.middlewares);
   } else {

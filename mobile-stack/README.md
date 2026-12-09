@@ -1,12 +1,15 @@
-# Mizan Health — Android (Ionic/Capacitor) & .NET Core Web API Blueprint
+# Mizan Health — 100% Standalone Offline Android App (Ionic Angular + Capacitor SQLite)
 
-This directory contains the open-source mobile + .NET backend architecture deliverables corresponding to the live web application running in AI Studio.
+This directory contains the standalone, offline-first Android APK source built with **Ionic Angular + Capacitor** and backed entirely by on-device **SQLite** (`@capacitor-community/sqlite`), requiring **no external .NET backend** or internet connection.
 
-## Architecture Overview
-- **Mobile Frontend**: Angular 18 + Ionic 8 + Capacitor 6 (Android APK/AAB packaging, Capacitor Local Notifications & Camera/Barcode plugins, SQLite/Preferences offline queue)
-- **Backend API**: ASP.NET Core 8 Web API + Entity Framework Core 8 (SQLite or SQL Server)
-- **Authentication**: JWT Bearer tokens (`Microsoft.AspNetCore.Authentication.JwtBearer`) + BCrypt password hashing
-- **Push Notifications**: Firebase Cloud Messaging (FCM HTTP v1) + Capacitor `@capacitor/local-notifications`
+## Standalone Architecture Overview
+- **Mobile Frontend**: Angular 18 + Ionic 8 + Capacitor 6 (zero `HttpClient` calls, zero server JWTs)
+- **Local Database**: `@capacitor-community/sqlite` (`mizan_standalone_db`) with persistent tables for `users`, `meals`, `activities`, `goals`, `groceries`, and `step_baselines`
+  > Note: `@capacitor-community/sqlite` already includes the native SQLite connector APIs (`CapacitorSQLite` / `SQLiteConnection`); no separate `@capacitor-community/sqlite-connector` package exists on npm.
+- **Local Device Auth**: `LocalAuthService` using `@capacitor/preferences` (`mizan_local_is_logged_in` + optional 4-digit local PIN)
+- **Activity Tracking**: Native Android `ActivityTrackingService.kt` & `ActivityTrackingPlugin.kt` (`Sensor.TYPE_STEP_COUNTER` + `accuracy <= 20m` GPS) + `@capacitor/geolocation` writing straight into local SQLite
+- **Local Reminders**: `@capacitor/local-notifications` (`LocalNotificationService`) for on-device daily reminders (`"Log your breakfast"`, `"Time for a walk"`, `"Restock groceries"`)
+- **Backup & Restore**: `@capacitor/filesystem` (`BackupRestoreService`) exports/imports all SQLite tables as a portable JSON file (`mizan-health-backup-YYYY-MM-DD.json`)
 
 ## Directory Layout
 ```
@@ -14,59 +17,51 @@ mobile-stack/
 ├── README.md
 ├── ANDROID_APK_BUILD_GUIDE.md
 ├── AUTO_ACTIVITY_ARCHITECTURE.md
-├── backend/
-│   ├── Program.cs
-│   ├── appsettings.json
-│   ├── Controllers/AuthController.cs
-│   ├── Controllers/ActivitiesController.cs
-│   ├── Data/AppDbContext.cs
-│   ├── Migrations/20261206_RemoveGoogleIdFromUsers.cs
-│   ├── Models/HealthEntities.cs
-│   └── Services/FcmNotificationService.cs
-├── frontend/
-│   ├── capacitor.config.ts
-│   └── src/
-│       ├── environments/environment.ts
-│       └── app/
-│           ├── pages/login/
-│           │   ├── login.page.html
-│           │   └── login.page.ts
-│           └── services/
-│               ├── auth.service.ts
-│               └── offline-sync.service.ts
-└── database/
-    └── seed_egyptian_foods.sql
+├── PLAY_STORE_PUBLISHING_GUIDE.md
+├── android/
+│   ├── build.gradle
+│   ├── settings.gradle
+│   ├── variables.gradle
+│   └── app/
+│       ├── build.gradle
+│       └── src/main/
+│           ├── AndroidManifest.xml
+│           └── java/com/mizanhealth/tracker/
+│               ├── ActivityTrackingService.kt
+│               ├── ActivityTrackingPlugin.kt
+│               └── BootCompletedReceiver.kt
+└── frontend/
+    ├── package.json
+    ├── capacitor.config.ts
+    └── src/
+        ├── environments/
+        │   ├── environment.ts
+        │   └── environment.prod.ts
+        └── app/
+            ├── pages/
+            │   ├── login/
+            │   ├── activity-dashboard/
+            │   └── settings/
+            └── services/
+                ├── database.service.ts
+                ├── meal.service.ts
+                ├── activity.service.ts
+                ├── grocery.service.ts
+                ├── local-auth.service.ts
+                ├── local-notification.service.ts
+                ├── backup-restore.service.ts
+                └── auto-activity.service.ts
 ```
 
-## Setup Instructions
-
-### 1. ASP.NET Core Web API + EF Core (SQLite)
+## Build Standalone Offline APK
 ```bash
-dotnet new webapi -n MizanHealth.Api
-cd MizanHealth.Api
-dotnet add package Microsoft.EntityFrameworkCore.Sqlite
-dotnet add package Microsoft.EntityFrameworkCore.Design
-dotnet add package Microsoft.AspNetCore.Authentication.JwtBearer
-dotnet add package BCrypt.Net-Next
-dotnet add package FirebaseAdmin
-
-# Configure JWT signing secret via user-secrets or environment variable (never hardcode)
-dotnet user-secrets set "Jwt:Key" "<GENERATE_32_BYTE_RANDOM_KEY>"
-
-# Create and apply EF Core migrations
-dotnet ef migrations add InitialCreate
-dotnet ef database update
-dotnet run
-```
-
-### 2. Ionic Angular + Capacitor Android Build
-```bash
-npm install -g @ionic/cli
-ionic start mizan-mobile tabs --type=angular --capacitor
-cd mizan-mobile
-npm install @capacitor/local-notifications @capacitor/camera @capacitor-community/barcode-scanner @ionic/storage-angular
-ionic build
-npx cap add android
+cd mobile-stack/frontend
+npm install
+ionic build --prod
 npx cap sync android
-npx cap open android
+cd ../android
+./gradlew assembleDebug
 ```
+
+- **Debug APK Output**: `mobile-stack/android/app/build/outputs/apk/debug/app-debug.apk`
+- **Install via USB**: `adb install -r mobile-stack/android/app/build/outputs/apk/debug/app-debug.apk`

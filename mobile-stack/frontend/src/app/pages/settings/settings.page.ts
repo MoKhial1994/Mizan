@@ -1,53 +1,63 @@
 import { Component } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { FormsModule } from '@angular/forms';
 import { IonicModule } from '@ionic/angular';
-import { ApkBuildStage, ApkInstallerService } from '../../services/apk-installer.service';
+import { BackupRestoreService } from '../../services/backup-restore.service';
+import { LocalNotificationService } from '../../services/local-notification.service';
 
 @Component({
   selector: 'app-settings-page',
   standalone: true,
-  imports: [CommonModule, FormsModule, IonicModule],
+  imports: [CommonModule, IonicModule],
   templateUrl: './settings.page.html',
 })
 export class SettingsPage {
-  buildKeyInput = '';
-  stage: ApkBuildStage = 'idle';
-  statusMessage = '';
+  readonly syncStatus = 'Offline / Local';
+  statusMessage: string | null = null;
   errorMessage: string | null = null;
+  busy = false;
 
-  constructor(private readonly apkInstaller: ApkInstallerService) {}
+  constructor(
+    private readonly backupService: BackupRestoreService,
+    private readonly notifications: LocalNotificationService
+  ) {}
 
-  get isBusy(): boolean {
-    return this.stage === 'building' || this.stage === 'saving' || this.stage === 'opening';
+  async onScheduleDailyReminders(): Promise<void> {
+    this.errorMessage = null;
+    const granted = await this.notifications.scheduleDefaultDailyReminders();
+    this.statusMessage = granted
+      ? 'Daily local reminders scheduled (breakfast, afternoon walk, grocery restock).'
+      : 'Notification permission was not granted on this device.';
   }
 
-  async onBuildAndInstall(): Promise<void> {
+  async onBackupData(): Promise<void> {
     this.errorMessage = null;
+    this.busy = true;
     try {
-      await this.apkInstaller.buildAndInstallApk(
-        (stage, message) => {
-          this.stage = stage;
-          this.statusMessage = message;
-        },
-        this.buildKeyInput
-      );
+      const result = await this.backupService.exportBackupToDownloads();
+      this.statusMessage = `Backup saved: ${result.path}`;
     } catch (err: unknown) {
-      this.stage = 'error';
-      this.errorMessage = err instanceof Error ? err.message : 'APK build or install failed.';
+      this.errorMessage = err instanceof Error ? err.message : 'Failed to export backup JSON.';
+    } finally {
+      this.busy = false;
     }
   }
 
-  async onRetryInstall(): Promise<void> {
+  async onImportFileSelected(event: Event): Promise<void> {
     this.errorMessage = null;
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+
+    this.busy = true;
     try {
-      await this.apkInstaller.openCachedInstaller((stage, message) => {
-        this.stage = stage;
-        this.statusMessage = message;
-      });
+      const rawJson = await file.text();
+      const { importedRows } = await this.backupService.importBackupJsonString(rawJson);
+      this.statusMessage = `Restored ${importedRows} local record(s) into SQLite.`;
     } catch (err: unknown) {
-      this.stage = 'error';
-      this.errorMessage = err instanceof Error ? err.message : 'Unable to launch package installer.';
+      this.errorMessage = err instanceof Error ? err.message : 'Invalid backup JSON file.';
+    } finally {
+      input.value = '';
+      this.busy = false;
     }
   }
 }

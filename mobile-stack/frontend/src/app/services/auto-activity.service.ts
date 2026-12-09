@@ -1,10 +1,9 @@
 import { Injectable, NgZone } from '@angular/core';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Geolocation } from '@capacitor/geolocation';
-import { Preferences } from '@capacitor/preferences';
-import { BehaviorSubject, firstValueFrom } from 'rxjs';
-import { AuthService } from './auth.service';
-import { LocalActivitySession, SqliteActivityQueueService } from './sqlite-activity-queue.service';
+import { BehaviorSubject } from 'rxjs';
+import { ActivityService, LocalActivitySession } from './activity.service';
+import { DatabaseService } from './database.service';
 
 export interface NativeActivityPlugin {
   startForegroundTracking(): Promise<{ started: boolean }>;
@@ -51,13 +50,13 @@ export class AutoActivityService {
   readonly activeLive$ = new BehaviorSubject<NativeActivityUpdate | null>(null);
   readonly todaySessions$ = new BehaviorSubject<LocalActivitySession[]>([]);
   readonly todaySteps$ = new BehaviorSubject<number>(0);
-  readonly sensorMode$ = new BehaviorSubject<'hardware_plus_gps' | 'gps_only' | 'manual_only'>('hardware_plus_gps');
+  readonly sensorMode$ = new BehaviorSubject<'hardware_plus_gps' | 'gps_only'>('hardware_plus_gps');
 
   private rollingWindow: RollingPoint[] = [];
   private lastGps: { lat: number; lon: number } | null = null;
   private gpsWatchId: string | null = null;
   private activeCheckpoint: {
-    clientSyncId: string;
+    id: string;
     type: 'walking' | 'running' | 'cycling';
     startTimeMs: number;
     lastMoveMs: number;
@@ -67,49 +66,47 @@ export class AutoActivityService {
   } | null = null;
 
   constructor(
-    private readonly sqliteQueue: SqliteActivityQueueService,
-    private readonly authService: AuthService,
+    private readonly activityService: ActivityService,
+    private readonly dbService: DatabaseService,
     private readonly ngZone: NgZone
   ) {
     void this.recoverAfterAppResume();
-    window.addEventListener('online', () => void this.syncOfflineQueue());
   }
 
   /**
-   * Called on app launch/resume: drains sessions persisted by Android Foreground Service
-   * while Angular WebView was suspended/killed or during battery-saver interruptions.
+   * 100% Local: drains any sessions buffered by the Android Foreground Service
+   * directly into the local SQLite `activities` table.
    */
   async recoverAfterAppResume(): Promise<void> {
-    await this.sqliteQueue.init();
+    await this.dbService.init();
     if (Capacitor.isNativePlatform()) {
       try {
         const drained = await ActivityTrackingNative.drainBufferedSessions();
-        const weightKg = await this.getUserWeightKg();
+        const profile = await this.dbService.getUserProfile();
+        const weightKg = profile.weight_kg > 30 ? profile.weight_kg : 130;
+
         for (const s of drained.sessions || []) {
           const durationMin = Math.max(3, Math.round((s.endTimeMs - s.startTimeMs) / 60_000));
           const kcal = this.computeCalories(s.type, s.distanceKm, s.steps, weightKg);
-          const pace = s.distanceKm > 0.05 ? Number((durationMin / s.distanceKm).toFixed(2)) : 0;
-          await this.sqliteQueue.saveSession({
-            clientSyncId: s.clientSyncId,
+          const startIso = new Date(s.startTimeMs).toISOString();
+          await this.activityService.saveSession({
+            id: s.clientSyncId,
             type: s.type,
-            startTime: new Date(s.startTimeMs).toISOString(),
-            endTime: new Date(s.endTimeMs).toISOString(),
-            durationMinutes: durationMin,
             steps: s.steps,
-            distanceKm: Number(s.distanceKm.toFixed(2)),
-            caloriesBurned: kcal,
-            avgPaceMinPerKm: pace,
+            distance_km: Number(s.distanceKm.toFixed(2)),
+            calories_burned: kcal,
+            duration_minutes: durationMin,
+            start_time: startIso,
+            end_time: new Date(s.endTimeMs).toISOString(),
             source: 'auto',
-            synced: 0,
+            date: this.formatLocalDate(new Date(s.startTimeMs)),
           });
         }
       } catch {
         this.sensorMode$.next('gps_only');
       }
     }
-
     await this.refreshTodaySessions();
-    await this.syncOfflineQueue();
   }
 
   async enableBackgroundTracking(): Promise<void> {
@@ -123,7 +120,6 @@ export class AutoActivityService {
         });
       });
     } else {
-      // Browser/PWA fallback when native service isn't present
       await this.startForegroundGpsFallback();
     }
     this.trackingEnabled$.next(true);
@@ -143,26 +139,21 @@ export class AutoActivityService {
   private async handleNativeSensorTick(update: NativeActivityUpdate): Promise<void> {
     const now = new Date();
     const localDate = this.formatLocalDate(now);
-    const baseline = await this.sqliteQueue.getOrInitDailyBaseline(
+    const baseline = await this.activityService.getOrInitDailyBaseline(
       localDate,
       now.getTimezoneOffset(),
       update.hardwareSteps
     );
-    const todaySteps = Math.max(0, update.hardwareSteps - baseline);
-    this.todaySteps$.next(todaySteps);
+    this.todaySteps$.next(Math.max(0, update.hardwareSteps - baseline));
     this.activeLive$.next(update);
   }
 
-  /**
-   * GPS-only fallback (used on devices/emulators lacking TYPE_STEP_COUNTER).
-   * Strictly filters GPS accuracy > 20m to prevent inflated distance.
-   */
   private async startForegroundGpsFallback(): Promise<void> {
     this.sensorMode$.next('gps_only');
     this.gpsWatchId = await Geolocation.watchPosition(
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 },
       async (pos) => {
-        if (!pos || (pos.coords.accuracy ?? 999) > 20) return; // Reject > 20m accuracy
+        if (!pos || (pos.coords.accuracy ?? 999) > 20) return;
         const now = Date.now();
         let meters = 0;
         if (this.lastGps) {
@@ -189,7 +180,7 @@ export class AutoActivityService {
         if (type !== 'stationary') {
           if (!this.activeCheckpoint) {
             this.activeCheckpoint = {
-              clientSyncId: crypto.randomUUID(),
+              id: crypto.randomUUID(),
               type,
               startTimeMs: now,
               lastMoveMs: now,
@@ -219,68 +210,43 @@ export class AutoActivityService {
   private async commitCheckpointSession(): Promise<void> {
     if (!this.activeCheckpoint) return;
     const c = this.activeCheckpoint;
-    const weightKg = await this.getUserWeightKg();
+    const profile = await this.dbService.getUserProfile();
+    const weightKg = profile.weight_kg > 30 ? profile.weight_kg : 130;
     const durationMin = Math.max(3, Math.round((c.lastMoveMs - c.startTimeMs) / 60_000));
     const distanceKm = Number(Math.max(c.meters / 1000, (c.steps * 0.762) / 1000).toFixed(2));
     const calories = this.computeCalories(c.type, distanceKm, c.steps, weightKg);
-    const pace = distanceKm > 0.05 ? Number((durationMin / distanceKm).toFixed(2)) : 0;
 
-    await this.sqliteQueue.saveSession({
-      clientSyncId: c.clientSyncId,
+    await this.activityService.saveSession({
+      id: c.id,
       type: c.type,
-      startTime: new Date(c.startTimeMs).toISOString(),
-      endTime: new Date(c.lastMoveMs).toISOString(),
-      durationMinutes: durationMin,
       steps: c.steps,
-      distanceKm,
-      caloriesBurned: calories,
-      avgPaceMinPerKm: pace,
+      distance_km: distanceKm,
+      calories_burned: calories,
+      duration_minutes: durationMin,
+      start_time: new Date(c.startTimeMs).toISOString(),
+      end_time: new Date(c.lastMoveMs).toISOString(),
       source: 'auto',
-      synced: 0,
+      date: this.formatLocalDate(new Date(c.startTimeMs)),
     });
     await this.refreshTodaySessions();
-    await this.syncOfflineQueue();
-  }
-
-  async checkManualOverlap(startIso: string, endIso: string): Promise<LocalActivitySession | null> {
-    const sessions = await this.sqliteQueue.getTodaySessions(startIso.slice(0, 10));
-    const startMs = new Date(startIso).getTime();
-    const endMs = new Date(endIso).getTime();
-    return (
-      sessions.find((s) => {
-        const sStart = new Date(s.startTime).getTime();
-        const sEnd = new Date(s.endTime).getTime();
-        return startMs <= sEnd && endMs >= sStart;
-      }) || null
-    );
   }
 
   async refreshTodaySessions(): Promise<void> {
     const localDate = this.formatLocalDate(new Date());
-    const sessions = await this.sqliteQueue.getTodaySessions(localDate);
+    const sessions = await this.activityService.getSessionsByDate(localDate);
     this.todaySessions$.next(sessions);
   }
 
-  async deleteSession(clientSyncId: string): Promise<void> {
-    await this.sqliteQueue.deleteSession(clientSyncId);
+  async saveManualEdit(session: LocalActivitySession): Promise<void> {
+    await this.activityService.saveSession(session);
     await this.refreshTodaySessions();
   }
 
-  async syncOfflineQueue(): Promise<void> {
-    if (!navigator.onLine) return;
-    const { value: jwt } = await Preferences.get({ key: 'mizan_app_jwt' });
-    if (!jwt) return;
-    try {
-      await this.sqliteQueue.syncPendingSessions(jwt);
-      await this.refreshTodaySessions();
-    } catch {
-      // Retry on next connectivity window
-    }
+  async deleteSession(id: string): Promise<void> {
+    await this.activityService.deleteSession(id);
+    await this.refreshTodaySessions();
   }
 
-  /**
-   * Formula: distance_km * user_weight_kg * 0.5 (walking), * 1.0 (running), * 0.35 (cycling)
-   */
   computeCalories(
     type: 'walking' | 'running' | 'cycling' | 'stationary',
     distanceKm: number,
@@ -297,11 +263,6 @@ export class AutoActivityService {
     if (cadenceSpm > 120 || (speedKmh >= 7 && speedKmh <= 15)) return 'running';
     if ((cadenceSpm >= 60 && cadenceSpm <= 120) || (speedKmh >= 1.8 && speedKmh < 7)) return 'walking';
     return 'stationary';
-  }
-
-  private async getUserWeightKg(): Promise<number> {
-    const user = (await firstValueFrom(this.authService.currentUser$)) as { currentWeightKg?: number } | null;
-    return user?.currentWeightKg && user.currentWeightKg > 30 ? user.currentWeightKg : 130;
   }
 
   private formatLocalDate(d: Date): string {

@@ -11,8 +11,10 @@ import {
 } from 'lucide-react';
 import { ActivityView } from './components/ActivityView';
 import { MealPlanView } from './components/MealPlanView';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { PantryView } from './components/PantryView';
 import { PrintablePlan } from './components/PrintablePlan';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { ReportsProfileView } from './components/ReportsProfileView';
 import { TodayView } from './components/TodayView';
 import {
@@ -483,7 +485,8 @@ export default function App() {
               })}
             </nav>
 
-            <div className="flex items-center gap-3 shrink-0">
+            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              <PWAInstallButton />
               <button
                 type="button"
                 onClick={() => (authToken ? setActiveTab('reports') : setShowAuthModal(true))}
@@ -595,6 +598,26 @@ export default function App() {
                 setAuthToken(null);
               }}
               onSendTestNotification={triggerNotification}
+              onExportBackup={() => JSON.stringify({ exportedAt: new Date().toISOString(), app: 'Mizan Health', version: 1, workspace }, null, 2)}
+              onImportBackup={(rawJson) => {
+                const parsed = JSON.parse(rawJson) as { workspace?: Partial<LocalWorkspace> };
+                const incoming = parsed.workspace;
+                if (!incoming || !incoming.profile || !Array.isArray(incoming.meals)) {
+                  throw new Error('Invalid Mizan Health backup JSON structure.');
+                }
+                setWorkspace((prev) => ({
+                  ...prev,
+                  ...incoming,
+                  profile: { ...prev.profile, ...incoming.profile },
+                  foods: Array.isArray(incoming.foods) && incoming.foods.length > 0 ? incoming.foods : prev.foods,
+                  meals: Array.isArray(incoming.meals) ? incoming.meals : prev.meals,
+                  activities: Array.isArray(incoming.activities) ? incoming.activities : prev.activities,
+                  activitySessions: Array.isArray(incoming.activitySessions) ? incoming.activitySessions : prev.activitySessions,
+                  weights: Array.isArray(incoming.weights) ? incoming.weights : prev.weights,
+                  grocery: Array.isArray(incoming.grocery) ? incoming.grocery : prev.grocery,
+                  reminders: Array.isArray(incoming.reminders) ? incoming.reminders : prev.reminders,
+                }));
+              }}
             />
           )}
         </main>
@@ -735,6 +758,9 @@ export default function App() {
           </div>
         )}
       </div>
+
+      {/* Offline Mode Status Banner */}
+      <OfflineIndicator />
 
       {/* Print-Only PDF Sheet */}
       <PrintablePlan profile={workspace.profile} />

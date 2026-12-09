@@ -4,23 +4,17 @@
 
 ---
 
-## 0. Pre-Build Backend URL & Capacitor Checks
+## 0. Standalone Offline Pre-Build & Capacitor Checks
 
-### A. Update Backend API URL (`frontend/src/environments/environment.prod.ts`)
-On a physical Android phone, `localhost` refers to **the phone itself**, not your development PC.
-- **Production / Hosted .NET API (Recommended for Release APK):**
-  ```ts
-  apiBaseUrl: 'https://api.yourdomain.com/api'
-  ```
-- **Local Wi-Fi / LAN Testing (Debug APK only):**
-  1. Find your PC's LAN IP (`ipconfig` on Windows, `ip a` / `ipconfig getifaddr en0` on macOS/Linux), e.g. `192.168.1.50`.
-  2. Set `apiBaseUrl: 'http://192.168.1.50:5000/api'` in `environment.ts` / `environment.prod.ts`.
-  3. Run .NET 8 bound to all interfaces (`0.0.0.0`), not just `localhost`:
-     ```bash
-     dotnet run --urls "http://0.0.0.0:5000"
-     ```
-  4. Allow TCP port `5000` inbound in Windows Defender Firewall / `ufw` (`sudo ufw allow 5000/tcp`).
-  5. Debug builds automatically include `android/app/src/debug/res/xml/network_security_config.xml` (cleartext LAN HTTP + user-installed dev certs). **Release APKs enforce HTTPS only.**
+### A. Standalone Mode (`frontend/src/environments/environment.prod.ts`)
+This APK runs **100% offline** using `@capacitor-community/sqlite`, `@capacitor/preferences`, and `@capacitor/local-notifications` — **no `.NET` backend URL or network configuration is required**:
+```ts
+export const environment = {
+  production: true,
+  standaloneOffline: true,
+  sqliteDbName: 'mizan_standalone_db',
+};
+```
 
 ### B. Capacitor & Gradle Config Checklist
 Verify these before running Gradle:
@@ -152,10 +146,11 @@ cd android
 ## 3. Post-Install Verification Checklist
 
 - [ ] App launches cleanly (no white screen; `www` assets loaded).
-- [ ] **Email/Password Auth**: Register or sign in with email + password, confirm JWT is stored in Capacitor Preferences and dashboard loads.
-- [ ] **Permissions & Battery**: Grant Physical Activity (`ACTIVITY_RECOGNITION`), Location ("Allow all the time"), Notifications, and Battery Optimization unrestricted access.
+- [ ] **Local Device Unlock / PIN**: Unlock directly with `LocalAuthService` (or optional 4-digit local PIN stored in Capacitor Preferences).
+- [ ] **Permissions & Battery**: Grant Physical Activity (`ACTIVITY_RECOGNITION`), Location ("Allow all the time"), Notifications (`POST_NOTIFICATIONS`), and Battery Optimization unrestricted access.
 - [ ] **Foreground Service**: Persistent `"Tracking your activity..."` notification appears and survives swiping the app out of Recents.
-- [ ] **Step Counter & Sync**: Walk 4+ minutes outdoors/indoors, confirm steps increment live, toggle airplane mode off, and confirm `/api/activities/sync` records the session in `.NET`.
+- [ ] **Step Counter & Local SQLite**: Enable Airplane Mode, walk 4+ minutes, confirm steps increment and persist inside `@capacitor-community/sqlite` (`Sync Status: Offline / Local`).
+- [ ] **JSON Backup & Restore**: Export `mizan-health-backup-YYYY-MM-DD.json` via Settings and verify Import Data restores cleanly.
 
 ---
 
@@ -168,4 +163,4 @@ cd android
 | `App not installed` (manual APK install) | Unknown sources disabled, low storage, or lower `versionCode` | Enable **Install unknown apps** for the file manager, free up >200 MB, or increment `versionCode` in `android/app/build.gradle`. |
 | Build fails on Java/JDK version (`Unsupported class file major version`) | Gradle running with JDK 8/11/21+ instead of JDK 17 | Install **JDK 17** and set `JAVA_HOME` (or Android Studio -> Settings -> Build Tools -> Gradle -> Gradle JDK = 17). |
 | White screen on launch | `www` folder stale/empty or wrong `<base href>` | Run `ionic build --prod && npx cap sync android`, inspect WebView via desktop Chrome at `chrome://inspect/#devices`. |
-| Network Error / API unreachable from phone | Frontend still pointing to `localhost` or firewall blocking port | Use HTTPS domain or LAN IP (`http://192.168.x.x:5000/api`), run .NET on `0.0.0.0:5000`, and allow port in PC firewall. |
+| SQLite plugin not initialized | `@capacitor-community/sqlite` not synced to Android | Run `npm install @capacitor-community/sqlite && npx cap sync android` and rebuild APK. |

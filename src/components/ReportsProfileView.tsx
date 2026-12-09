@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Bell,
   Cloud,
   Download,
   FileCode2,
+  HardDrive,
   HeartPulse,
   Loader2,
   LogOut,
@@ -12,6 +13,7 @@ import {
   Scale,
   Smartphone,
   TrendingDown,
+  Upload,
 } from 'lucide-react';
 import {
   ActivityLog,
@@ -20,6 +22,7 @@ import {
   UserProfile,
   WeightLog,
 } from '../types';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface ReportsProfileViewProps {
   selectedDate: string;
@@ -39,6 +42,8 @@ interface ReportsProfileViewProps {
   onOpenAuthModal: () => void;
   onLogout: () => void;
   onSendTestNotification: (title: string, body: string) => void;
+  onExportBackup?: () => string;
+  onImportBackup?: (rawJson: string) => void;
 }
 
 const MEDICAL_OPTIONS = [
@@ -68,6 +73,8 @@ export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
   onOpenAuthModal,
   onLogout,
   onSendTestNotification,
+  onExportBackup,
+  onImportBackup,
 }) => {
   const [reportWindow, setReportWindow] = useState<'7d' | '30d'>('7d');
   const [newWeight, setNewWeight] = useState(profile.current_weight_kg);
@@ -75,13 +82,30 @@ export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
   const [draftProfile, setDraftProfile] = useState<UserProfile>(profile);
   const [draftReminders, setDraftReminders] = useState<Reminder[]>(reminders);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [backupNotice, setBackupNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
   const [showBlueprint, setShowBlueprint] = useState(false);
   const [apkBuilding, setApkBuilding] = useState(false);
   const [apkStatus, setApkStatus] = useState<{ kind: 'info' | 'error' | 'kit' | 'permission'; text: string } | null>(null);
   const [cachedApkUri, setCachedApkUri] = useState<string | null>(null);
-  const [showCustomBuildServer, setShowCustomBuildServer] = useState(false);
-  const [customBuildServerUrl, setCustomBuildServerUrl] = useState('');
-  const [customBuildKey, setCustomBuildKey] = useState('');
+  const [readyApkInfo, setReadyApkInfo] = useState<{ available: boolean; sizeBytes: number } | null>(null);
+
+  const checkReadyApkStatus = React.useCallback(async () => {
+    try {
+      const r = await fetch('/api/build/apk-status');
+      const d = (r.ok ? await r.json() : { available: false, sizeBytes: 0 }) as {
+        available?: boolean;
+        sizeBytes?: number;
+      };
+      setReadyApkInfo({ available: Boolean(d.available), sizeBytes: Number(d.sizeBytes) || 0 });
+    } catch {
+      setReadyApkInfo({ available: false, sizeBytes: 0 });
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void checkReadyApkStatus();
+  }, [checkReadyApkStatus]);
 
   // Sync draft when profile/reminders update externally
   React.useEffect(() => {
@@ -337,7 +361,7 @@ export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
       triggerBlobDownload(blob, 'mizan-health-android-kit.zip');
       setApkStatus({
         kind: 'info',
-        text: 'Downloaded mizan-health-android-kit.zip. Extract it and run build-apk.bat (Windows) or ./build-apk.sh (macOS/Linux) with Android Studio / JDK 17.',
+        text: 'Downloaded mizan-health-android-kit.zip.',
       });
     } catch (err) {
       setApkStatus({
@@ -347,69 +371,59 @@ export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
     }
   };
 
-  const handleCreateApk = async () => {
+  const handleDownloadApk = async () => {
     setApkStatus(null);
-    const trimmedCustom = customBuildServerUrl.trim();
-    let endpoint = '/api/build/generate-apk';
-
-    if (showCustomBuildServer && trimmedCustom) {
-      try {
-        const parsed = new URL(trimmedCustom);
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-          setApkStatus({ kind: 'error', text: 'Build server URL must use http:// or https://.' });
-          return;
-        }
-        endpoint = `${parsed.origin}/api/build/generate-apk`;
-      } catch {
-        setApkStatus({ kind: 'error', text: 'Enter a valid build server URL (e.g. http://localhost:5000).' });
-        return;
-      }
-    } else if (!authToken) {
-      onOpenAuthModal();
-      setApkStatus({
-        kind: 'info',
-        text: 'Sign in to run a server APK build, or download the Android Build Kit (.zip) below.',
-      });
-      return;
-    }
-
     setApkBuilding(true);
     try {
-      const headers: Record<string, string> = {};
-      if (authToken) {
-        headers.Authorization = `Bearer ${authToken}`;
-      }
-      if (customBuildKey.trim()) {
-        headers['X-Build-Api-Key'] = customBuildKey.trim();
-      }
-      const resp = await fetch(endpoint, { method: 'POST', headers });
-      const contentType = resp.headers.get('content-type') || '';
+      // 1. Try pre-compiled APK first
+      let resp = await fetch('/api/build/download-apk');
+      let contentType = resp.headers.get('content-type') || '';
 
-      if (!resp.ok) {
+      // 2. If not cached yet, trigger server APK build directly without asking for inputs/login
+      if (!resp.ok || !contentType.includes('application/vnd.android.package-archive')) {
+        const headers: Record<string, string> = {};
+        if (authToken) {
+          headers.Authorization = `Bearer ${authToken}`;
+        }
+        resp = await fetch('/api/build/generate-apk', { method: 'POST', headers });
+        contentType = resp.headers.get('content-type') || '';
+      }
+
+      if (!resp.ok || !contentType.includes('application/vnd.android.package-archive')) {
         const errData = contentType.includes('application/json')
           ? ((await resp.json()) as { error?: string; code?: string })
-          : { error: `Build request failed (HTTP ${resp.status}).` };
+          : { error: `Unable to download APK (HTTP ${resp.status}).` };
         setApkStatus({
           kind: errData.code === 'ANDROID_TOOLCHAIN_MISSING' ? 'kit' : 'error',
-          text: errData.error || 'Unable to build APK.',
+          text: errData.error || 'Unable to download APK.',
         });
         return;
       }
 
       const blob = await resp.blob();
+      const header = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
+      if (blob.size < 100_000 || header[0] !== 0x50 || header[1] !== 0x4b) {
+        setApkStatus({
+          kind: 'error',
+          text: 'Downloaded file did not pass APK verification.',
+        });
+        return;
+      }
+
       const handledNatively = await installApkViaCapacitorIfNative(blob);
       if (!handledNatively) {
         triggerBlobDownload(blob, 'mizan-health-debug.apk');
         setApkStatus({
           kind: 'info',
-          text: 'APK downloaded (mizan-health-debug.apk). On Android via Capacitor, Filesystem writes to Directory.Cache and FileOpener launches the installer.',
+          text: `Downloaded mizan-health-debug.apk (${(blob.size / (1024 * 1024)).toFixed(2)} MB).`,
         });
       }
+      void checkReadyApkStatus();
       onSendTestNotification('Android APK Ready', 'mizan-health-debug.apk downloaded.');
     } catch (err) {
       setApkStatus({
         kind: 'error',
-        text: err instanceof Error ? err.message : 'Unable to reach APK build server.',
+        text: err instanceof Error ? err.message : 'Unable to download APK.',
       });
     } finally {
       setApkBuilding(false);
@@ -762,17 +776,89 @@ export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
             </button>
           </section>
 
-          {/* Offline Sync & Account */}
+          {/* Standalone Offline Storage, JSON Backup & Optional Sync */}
           <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
-            <div className="flex items-center gap-2">
-              <Cloud className="w-4 h-4 text-teal-700" />
-              <h3 className="text-base font-semibold text-slate-900">Account &amp; Offline Sync</h3>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <HardDrive className="w-4 h-4 text-teal-700" />
+                <h3 className="text-base font-semibold text-slate-900">Local Storage &amp; Backup</h3>
+              </div>
+              <span className="text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-200 px-2.5 py-1 rounded-lg">
+                Sync Status: Offline / Local
+              </span>
+            </div>
+
+            <div className="space-y-2.5 bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+              <p className="text-xs text-slate-600 leading-relaxed">
+                All meals, hardware steps, goals, and groceries persist locally in device storage (Capacitor SQLite on Android APK). Export or import a portable JSON backup anytime.
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      const json = onExportBackup
+                        ? onExportBackup()
+                        : JSON.stringify({ exportedAt: new Date().toISOString(), profile, meals, activities, weights, reminders }, null, 2);
+                      const blob = new Blob([json], { type: 'application/json' });
+                      const fileName = `mizan-health-backup-${selectedDate}.json`;
+                      triggerBlobDownload(blob, fileName);
+                      setBackupNotice({ ok: true, text: `Exported ${fileName} successfully.` });
+                    } catch (err) {
+                      setBackupNotice({ ok: false, text: err instanceof Error ? err.message : 'Failed to export backup.' });
+                    }
+                  }}
+                  className="min-h-[44px] px-3 bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium rounded-xl flex items-center justify-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Backup Data (JSON)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => backupFileInputRef.current?.click()}
+                  className="min-h-[44px] px-3 border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 text-xs font-medium rounded-xl flex items-center justify-center gap-1.5"
+                >
+                  <Upload className="w-3.5 h-3.5 text-teal-700" />
+                  Import Data (JSON)
+                </button>
+                <input
+                  ref={backupFileInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    try {
+                      const raw = await file.text();
+                      if (onImportBackup) {
+                        onImportBackup(raw);
+                      }
+                      setBackupNotice({ ok: true, text: `Restored backup from ${file.name}.` });
+                    } catch (err) {
+                      setBackupNotice({ ok: false, text: err instanceof Error ? err.message : 'Invalid backup JSON file.' });
+                    }
+                  }}
+                />
+              </div>
+              {backupNotice && (
+                <p
+                  className={`text-xs rounded-lg p-2.5 border ${
+                    backupNotice.ok
+                      ? 'bg-teal-50 border-teal-200 text-teal-900'
+                      : 'bg-rose-50 border-rose-200 text-rose-800'
+                  }`}
+                >
+                  {backupNotice.text}
+                </p>
+              )}
             </div>
 
             {isAuthenticated ? (
-              <div className="space-y-3">
+              <div className="space-y-3 pt-1 border-t border-slate-100">
                 <p className="text-xs text-slate-600">
-                  Signed in as <span className="font-medium text-slate-900">{profile.email}</span>. Pending offline queue:{' '}
+                  Signed in as <span className="font-medium text-slate-900">{profile.email}</span>. Pending local items:{' '}
                   <span className="font-mono tabular-nums font-semibold">{pendingSyncCount}</span>.
                 </p>
                 <div className="flex items-center gap-2">
@@ -780,9 +866,9 @@ export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
                     type="button"
                     disabled={isSyncing}
                     onClick={onSyncNow}
-                    className="flex-1 min-h-[44px] px-4 bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium rounded-xl disabled:opacity-50"
+                    className="flex-1 min-h-[44px] px-4 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium rounded-xl disabled:opacity-50"
                   >
-                    {isSyncing ? 'Syncing...' : 'Sync with SQLite Server'}
+                    {isSyncing ? 'Syncing...' : 'Sync Web Preview'}
                   </button>
                   <button
                     type="button"
@@ -795,27 +881,42 @@ export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="space-y-3">
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  Currently in offline-first local mode ({pendingSyncCount} unsynced item(s)). Sign in or register to sync meals, weights, and grocery stock to the SQLite backend.
+              <div className="space-y-2.5 pt-1 border-t border-slate-100">
+                <p className="text-xs text-slate-500 leading-relaxed flex items-center gap-1.5">
+                  <Cloud className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span>Optional web preview sync ({pendingSyncCount} local item(s)). The Android APK operates 100% offline.</span>
                 </p>
                 <button
                   type="button"
                   onClick={onOpenAuthModal}
-                  className="w-full min-h-[44px] bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium rounded-xl"
+                  className="w-full min-h-[44px] border border-slate-300 hover:bg-slate-50 text-slate-900 text-xs font-medium rounded-xl"
                 >
-                  Sign In or Create Account
+                  Sign In to Web Preview
                 </button>
               </div>
             )}
           </section>
 
-          {/* APK Builder & .NET / Capacitor Kit */}
+          {/* Installable PWA (Android / iOS Home Screen) */}
+          <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Smartphone className="w-4 h-4 text-teal-700" />
+                <h3 className="text-base font-semibold text-slate-900">Install App on Phone (PWA)</h3>
+              </div>
+              <span className="text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-200 px-2.5 py-1 rounded-lg">
+                Offline Ready
+              </span>
+            </div>
+            <PWAInstallButton variant="card" />
+          </section>
+
+          {/* Android APK Download */}
           <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Smartphone className="w-4 h-4 text-teal-700" />
-                <h3 className="text-base font-semibold text-slate-900">APK Builder</h3>
+                <h3 className="text-base font-semibold text-slate-900">Android App (.APK)</h3>
               </div>
               <button
                 type="button"
@@ -825,77 +926,29 @@ export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
                 {showBlueprint ? 'Hide Files' : 'Inspect Files'}
               </button>
             </div>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Trigger <code className="font-mono text-slate-800">POST /api/build/generate-apk</code> using your <code className="font-mono text-slate-800">BUILD_API_KEY</code> (if configured on the server) to compile and download the debug APK, or export the full Android build kit (<code className="font-mono text-slate-800">.zip</code>).
-            </p>
 
-            <div className="space-y-2.5 bg-slate-50 border border-slate-200 rounded-xl p-3">
-              <div>
-                <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                  BUILD_API_KEY (<code className="font-mono">X-Build-Api-Key</code> header)
-                </label>
-                <input
-                  type="password"
-                  value={customBuildKey}
-                  onChange={(e) => setCustomBuildKey(e.target.value)}
-                  placeholder="Optional unless BUILD_API_KEY is set on server"
-                  className="w-full min-h-[40px] px-3 text-xs bg-white border border-slate-200 rounded-lg"
-                />
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setShowCustomBuildServer(!showCustomBuildServer)}
-                className="text-[11px] font-medium text-slate-600 hover:text-slate-900 underline"
-              >
-                {showCustomBuildServer ? 'Use default app server (/api/build/generate-apk)' : 'Target local .NET 8 build server URL'}
-              </button>
-
-              {showCustomBuildServer && (
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                    .NET 8 Server Base URL
-                  </label>
-                  <input
-                    type="url"
-                    value={customBuildServerUrl}
-                    onChange={(e) => setCustomBuildServerUrl(e.target.value)}
-                    placeholder="http://localhost:5000"
-                    className="w-full min-h-[40px] px-3 text-xs bg-white border border-slate-200 rounded-lg"
-                  />
-                </div>
+            <button
+              type="button"
+              disabled={apkBuilding}
+              onClick={handleDownloadApk}
+              className="w-full min-h-[48px] px-4 bg-teal-700 hover:bg-teal-800 text-white text-sm font-medium rounded-xl flex items-center justify-center gap-2 disabled:opacity-50 transition-colors"
+            >
+              {apkBuilding ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Preparing APK...</span>
+                </>
+              ) : (
+                <>
+                  <Download className="w-4 h-4" />
+                  <span>
+                    {readyApkInfo?.available
+                      ? `Download APK (${(readyApkInfo.sizeBytes / (1024 * 1024)).toFixed(1)} MB)`
+                      : 'Download APK (.apk)'}
+                  </span>
+                </>
               )}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                disabled={apkBuilding}
-                onClick={handleCreateApk}
-                className="min-h-[44px] px-4 bg-teal-700 hover:bg-teal-800 text-white text-xs font-medium rounded-xl flex items-center justify-center gap-2 disabled:opacity-50 transition-colors"
-              >
-                {apkBuilding ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Building APK...</span>
-                  </>
-                ) : (
-                  <>
-                    <Package className="w-4 h-4" />
-                    <span>Build &amp; Download APK</span>
-                  </>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={handleDownloadApkKit}
-                className="min-h-[44px] px-4 border border-slate-300 hover:bg-slate-50 text-slate-900 text-xs font-medium rounded-xl flex items-center justify-center gap-2 transition-colors"
-              >
-                <Download className="w-4 h-4 text-teal-700" />
-                <span>Download APK Kit (.zip)</span>
-              </button>
-            </div>
+            </button>
 
             {apkStatus && (
               <div
@@ -915,7 +968,7 @@ export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
                     className="mt-2 inline-flex items-center gap-1.5 font-semibold underline"
                   >
                     <FileCode2 className="w-3.5 h-3.5" />
-                    Download mizan-health-android-kit.zip now
+                    Download APK Kit (.zip)
                   </button>
                 )}
                 {apkStatus.kind === 'permission' && cachedApkUri && (
@@ -925,60 +978,28 @@ export const ReportsProfileView: React.FC<ReportsProfileViewProps> = ({
                     className="mt-2 inline-flex items-center gap-1.5 font-semibold underline"
                   >
                     <Package className="w-3.5 h-3.5" />
-                    Retry Install from Cache
+                    Retry Install
                   </button>
                 )}
               </div>
             )}
-
-            {/* Capacitor FileOpener Installation Instructions */}
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2">
-              <p className="text-xs font-semibold text-slate-900">
-                Install Downloaded APK via Capacitor FileOpener
-              </p>
-              <ol className="list-decimal list-inside text-[11px] text-slate-600 space-y-1 leading-relaxed">
-                <li>
-                  Ensure <code className="font-mono text-slate-800">@capacitor/filesystem</code> and{' '}
-                  <code className="font-mono text-slate-800">@capacitor-community/file-opener</code> are synced with{' '}
-                  <code className="font-mono text-slate-800">REQUEST_INSTALL_PACKAGES</code> + <code className="font-mono text-slate-800">FileProvider</code>.
-                </li>
-                <li>
-                  Convert the downloaded <code className="font-mono text-slate-800">Blob</code> to Base64 and write it to{' '}
-                  <code className="font-mono text-slate-800">Directory.Cache</code> using{' '}
-                  <code className="font-mono text-slate-800">Filesystem.writeFile()</code>.
-                </li>
-                <li>
-                  Call{' '}
-                  <code className="font-mono text-slate-800">
-                    FileOpener.open(&#123; filePath: uri, contentType: &apos;application/vnd.android.package-archive&apos; &#125;)
-                  </code>{' '}
-                  (see <code className="font-mono text-slate-800">apk-installer.service.ts</code>).
-                </li>
-                <li>
-                  On Android 8+, approve <strong>Install unknown apps</strong> for Mizan Health when prompted, then tap <strong>Install</strong>.
-                </li>
-              </ol>
-            </div>
             {showBlueprint && (
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-[11px] font-mono text-slate-700 space-y-1">
-                <p>mobile-stack/README.md (Setup &amp; Capacitor Android guide)</p>
+                <p>mobile-stack/README.md (Standalone Offline SQLite APK guide)</p>
                 <p>mobile-stack/ANDROID_APK_BUILD_GUIDE.md (Debug &amp; Release APK Guide)</p>
                 <p>mobile-stack/PLAY_STORE_PUBLISHING_GUIDE.md (.AAB, Data Safety &amp; Policy)</p>
-                <p>mobile-stack/AUTO_ACTIVITY_ARCHITECTURE.md (Sync Diagram &amp; Checklist)</p>
+                <p>mobile-stack/AUTO_ACTIVITY_ARCHITECTURE.md (Local SQLite &amp; Sensor Matrix)</p>
                 <p>mobile-stack/android/app/build.gradle &amp; keystore.properties.example</p>
-                <p>mobile-stack/android/app/src/main/AndroidManifest.xml &amp; file_paths.xml</p>
+                <p>mobile-stack/android/app/src/main/AndroidManifest.xml</p>
                 <p>mobile-stack/android/.../ActivityTrackingService.kt &amp; Plugin.kt</p>
-                <p>mobile-stack/frontend/src/environments/environment.prod.ts</p>
-                <p>mobile-stack/backend/Program.cs (ASP.NET Core + JWT Bearer)</p>
-                <p>mobile-stack/backend/Controllers/AuthController.cs (/register, /login)</p>
-                <p>mobile-stack/backend/Controllers/BuildController.cs (/build/generate-apk)</p>
-                <p>mobile-stack/backend/Controllers/ActivitiesController.cs (/sync, /today)</p>
-                <p>mobile-stack/backend/Services/MissingSyncMonitorService.cs</p>
-                <p>mobile-stack/backend/Migrations/20261206_AddActivitySessions.cs</p>
-                <p>mobile-stack/frontend/src/app/services/apk-installer.service.ts</p>
-                <p>mobile-stack/frontend/src/app/services/auto-activity.service.ts</p>
-                <p>mobile-stack/frontend/src/app/services/sqlite-activity-queue.service.ts</p>
-                <p>mobile-stack/frontend/src/app/pages/activity-dashboard/ &amp; settings/</p>
+                <p>mobile-stack/frontend/src/environments/environment.prod.ts (standaloneOffline: true)</p>
+                <p>mobile-stack/frontend/src/app/services/database.service.ts (@capacitor-community/sqlite)</p>
+                <p>mobile-stack/frontend/src/app/services/meal.service.ts &amp; grocery.service.ts</p>
+                <p>mobile-stack/frontend/src/app/services/activity.service.ts &amp; auto-activity.service.ts</p>
+                <p>mobile-stack/frontend/src/app/services/local-auth.service.ts (@capacitor/preferences)</p>
+                <p>mobile-stack/frontend/src/app/services/local-notification.service.ts</p>
+                <p>mobile-stack/frontend/src/app/services/backup-restore.service.ts (JSON Export/Import)</p>
+                <p>mobile-stack/frontend/src/app/pages/login/, activity-dashboard/ &amp; settings/</p>
               </div>
             )}
           </section>

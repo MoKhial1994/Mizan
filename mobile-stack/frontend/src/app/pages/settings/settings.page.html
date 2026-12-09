@@ -1,56 +1,68 @@
 <ion-header>
   <ion-toolbar>
-    <ion-title>Settings &amp; App Updates</ion-title>
+    <ion-title>Settings &amp; Local Backup</ion-title>
   </ion-toolbar>
 </ion-header>
 
 <ion-content class="ion-padding">
+  <!-- Sync Status Card -->
   <ion-card>
     <ion-card-header>
-      <ion-card-subtitle>Developer / Self-Update</ion-card-subtitle>
-      <ion-card-title>Build &amp; Install APK</ion-card-title>
+      <ion-card-subtitle>Storage Mode</ion-card-subtitle>
+      <ion-card-title>Sync Status: {{ syncStatus }}</ion-card-title>
     </ion-card-header>
+    <ion-card-content>
+      All meals, goals, groceries, and activities are stored locally in on-device SQLite. Works in Airplane Mode with no external server.
+    </ion-card-content>
+  </ion-card>
 
+  <!-- Device-Level Daily Reminders -->
+  <ion-card>
+    <ion-card-header>
+      <ion-card-subtitle>Offline Device Alerts</ion-card-subtitle>
+      <ion-card-title>Daily Reminders</ion-card-title>
+    </ion-card-header>
     <ion-card-content>
       <p class="ion-margin-bottom">
-        Trigger a fresh Android debug build on your .NET 8 server, download it to device cache, and open the Android installer.
+        Schedule local alerts ("Log your breakfast", "Time for a walk", "Restock groceries") directly on your phone.
       </p>
+      <ion-button expand="block" (click)="onScheduleDailyReminders()">
+        Schedule Daily Local Reminders
+      </ion-button>
+    </ion-card-content>
+  </ion-card>
 
-      <ion-item class="ion-margin-bottom">
-        <ion-input
-          label="Build API Key (if required by server)"
-          labelPlacement="stacked"
-          type="password"
-          [(ngModel)]="buildKeyInput"
-          placeholder="Optional X-Build-Api-Key"
-        ></ion-input>
-      </ion-item>
+  <!-- Backup & Restore -->
+  <ion-card>
+    <ion-card-header>
+      <ion-card-subtitle>JSON Export / Import</ion-card-subtitle>
+      <ion-card-title>Backup &amp; Restore Data</ion-card-title>
+    </ion-card-header>
+    <ion-card-content>
+      <ion-button expand="block" color="primary" [disabled]="busy" (click)="onBackupData()">
+        Backup Data (Export JSON)
+      </ion-button>
+
+      <input
+        #fileInput
+        type="file"
+        accept="application/json,.json"
+        hidden
+        (change)="onImportFileSelected($event)"
+      />
 
       <ion-button
         expand="block"
-        color="primary"
-        [disabled]="isBusy"
-        (click)="onBuildAndInstall()"
+        fill="outline"
+        class="ion-margin-top"
+        [disabled]="busy"
+        (click)="fileInput.click()"
       >
-        <ion-spinner *ngIf="isBusy" name="crescent" slot="start"></ion-spinner>
-        <ion-icon *ngIf="!isBusy" slot="start" name="cloud-download-outline"></ion-icon>
-        {{ isBusy ? 'Working...' : 'Build & Install Latest APK' }}
+        Import Data (Restore JSON)
       </ion-button>
 
-      <div *ngIf="statusMessage" class="ion-margin-top">
-        <ion-text color="medium">{{ statusMessage }}</ion-text>
-      </div>
-
-      <ion-card *ngIf="stage === 'needs_permission'" color="warning" class="ion-margin-top">
-        <ion-card-content>
-          <p>
-            <strong>Permission Required:</strong> Open Android
-            <em>Settings -&gt; Apps -&gt; Mizan Health -&gt; Install unknown apps</em>, toggle <strong>Allow from this source</strong>, then tap Retry Install.
-          </p>
-          <ion-button expand="block" fill="solid" color="dark" class="ion-margin-top" (click)="onRetryInstall()">
-            Retry Install
-          </ion-button>
-        </ion-card-content>
+      <ion-card *ngIf="statusMessage" color="success" class="ion-margin-top">
+        <ion-card-content>{{ statusMessage }}</ion-card-content>
       </ion-card>
 
       <ion-card *ngIf="errorMessage" color="danger" class="ion-margin-top">

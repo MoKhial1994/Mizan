@@ -4,6 +4,9 @@ const config: CapacitorConfig = {
   appId: 'com.mizanhealth.tracker',
   appName: 'Mizan Health',
   webDir: 'www',
+  android: {
+    path: '../android',
+  },
   plugins: {
     CapacitorSQLite: {
       iosDatabaseLocation: 'Library/CapacitorDatabase',

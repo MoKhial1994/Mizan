@@ -1,10 +1,18 @@
 <ion-content class="ion-padding">
+  <!-- Sync Status Banner (Always Offline / Local) -->
+  <ion-item lines="none" class="ion-margin-bottom">
+    <ion-label>
+      <h3>Sync Status</h3>
+      <p>{{ syncStatus }}</p>
+    </ion-label>
+  </ion-item>
+
   <!-- Background Tracking Status Banner -->
   <ion-card [color]="trackingEnabled ? 'success' : 'light'">
     <ion-card-content class="banner-row">
       <div>
         <strong>{{ trackingEnabled ? 'Background tracking is ON' : 'Enable background tracking' }}</strong>
-        <p>Auto-detects walking, running &amp; cycling after 3 min movement.</p>
+        <p>Auto-detects walking, running &amp; cycling offline in local SQLite.</p>
       </div>
       <ion-button size="small" (click)="toggleBackgroundTracking()">
         {{ trackingEnabled ? 'Pause' : 'Enable' }}
@@ -55,8 +63,8 @@
     </ion-list-header>
     <ion-item *ngFor="let s of sessions">
       <ion-label>
-        <h2>{{ s.type | titlecase }} ({{ s.durationMinutes }} min)</h2>
-        <p>{{ s.steps }} steps · {{ s.distanceKm }} km · {{ s.caloriesBurned }} kcal</p>
+        <h2>{{ s.type | titlecase }} ({{ s.duration_minutes }} min)</h2>
+        <p>{{ s.steps }} steps · {{ s.distance_km }} km · {{ s.calories_burned }} kcal</p>
       </ion-label>
       <ion-button fill="clear" slot="end" (click)="editSession(s)">Edit</ion-button>
       <ion-button fill="clear" color="danger" slot="end" (click)="deleteSession(s)">Delete</ion-button>
